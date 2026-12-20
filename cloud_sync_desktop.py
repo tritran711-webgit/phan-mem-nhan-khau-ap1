@@ -428,16 +428,37 @@ def _build_field_key_to_col_title():
     return mapping
 
 
+def _normalize_cccd_key(cccd):
+    return re.sub(r"\s+", "", str(cccd or "")).strip()
+
+
+def _normalize_dob_key(dob_str):
+    s = str(dob_str or "").strip()
+    if not s:
+        return ""
+    m = re.match(r"^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$", s)
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if y < 100:
+            y += 1900 if y >= 30 else 2000
+        return f"{d:02d}/{mo:02d}/{y:04d}"
+    m = re.match(r"^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})", s)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        return f"{d:02d}/{mo:02d}/{y:04d}"
+    return s
+
+
 def _build_desktop_lookup(records):
     by_cccd = {}
     by_name_dob = {}
     by_desktop_key = {}
     for rec in records:
-        cccd = str(rec.get("cccd", "") or "").strip()
+        cccd = _normalize_cccd_key(rec.get("cccd", ""))
         if cccd:
             by_cccd[cccd] = rec
         name_norm = normalize_vn(rec.get("ho_ten", ""))
-        dob_str = str(rec.get("ngay_sinh_str", "") or format_date_display(rec.get("ngay_sinh"))).strip()
+        dob_str = _normalize_dob_key(rec.get("ngay_sinh_str", "") or format_date_display(rec.get("ngay_sinh")))
         if name_norm:
             by_name_dob[f"{name_norm}|{dob_str}"] = rec
         by_desktop_key[hfe.member_key(rec)] = rec
@@ -448,27 +469,27 @@ def _match_record_by_web_key(web_key, by_cccd, by_name_dob, by_desktop_key):
     wk = str(web_key or "").strip()
     if not wk:
         return None
-    if wk in by_cccd:
-        return by_cccd[wk]
+    wk_cccd = _normalize_cccd_key(wk)
+    if wk_cccd in by_cccd:
+        return by_cccd[wk_cccd]
     if wk in by_name_dob:
         return by_name_dob[wk]
     if wk in by_desktop_key:
         return by_desktop_key[wk]
-    # Trường hợp web_key là name_norm|dob
     if "|" in wk:
         parts = wk.split("|", 1)
-        alt = f"{normalize_vn(parts[0])}|{parts[1].strip()}"
+        alt = f"{normalize_vn(parts[0])}|{_normalize_dob_key(parts[1])}"
         if alt in by_name_dob:
             return by_name_dob[alt]
     return None
 
 
 def _match_record_by_citizen(c, by_cccd, by_name_dob):
-    cccd = str(c.get("cccd", "") or "").strip()
+    cccd = _normalize_cccd_key(c.get("cccd", ""))
     if cccd and cccd in by_cccd:
         return by_cccd[cccd]
     name_norm = normalize_vn(c.get("hoTen", ""))
-    dob = str(c.get("ngaySinh", "") or "").strip()
+    dob = _normalize_dob_key(c.get("ngaySinh", ""))
     if name_norm:
         rec = by_name_dob.get(f"{name_norm}|{dob}")
         if rec:
@@ -485,17 +506,24 @@ def _clear_marks_cache():
         pass
 
 
-def apply_cloud_payload_to_desktop(manager, payload):
+def apply_cloud_payload_to_desktop(manager, payload, progress_cb=None):
     """
     Áp dụng gói dữ liệu giải mã từ Cloud vào file Excel gốc & file _phieu_thu_tin.json của bản Desktop:
     1. Tạo bản sao lưu trước khi ghi.
     2. Cập nhật marksStore (Ô 1–8 và chi tiết từng ô) vào _phieu_thu_tin.json (giữ các tháng cũ không có trên Cloud).
-    3. Cập nhật thông tin nhân khẩu đã sửa + các cột phụ (như Ngày chết, Ghi chú chết, BPTT...) vào workbook Excel.
-    4. Thêm nhân khẩu mới tạo từ điện thoại vào Excel.
+    3. Cập nhật thông tin nhân khẩu đã sửa + các cột phụ + thêm nhân khẩu mới trong 1 lần mở/lưu workbook duy nhất.
     """
     if not manager or not manager.excel_path:
         raise ValueError("Chưa mở file Excel trên phần mềm máy tính. Hãy chọn file Excel trước khi đồng bộ.")
 
+    def _report(msg):
+        if callable(progress_cb):
+            try:
+                progress_cb(msg)
+            except Exception:
+                pass
+
+    _report("3/3 Đang sao lưu file Excel gốc...")
     manager.flush_pending_writes()
     manager.check_file_writable()
     backup_path = manager.create_backup()
@@ -764,14 +792,111 @@ def apply_cloud_payload_to_desktop(manager, payload):
         json.dump(all_marks, f, ensure_ascii=False, indent=1)
     _clear_marks_cache()
 
-    # 4. Ghi workbook 1 lần cho tất cả ô thay đổi
-    if cell_updates:
+    # 4. Ghi workbook 1 lần duy nhất cho cả cập nhật ô lẫn thêm nhân khẩu mới (tránh mở/lưu file Excel N lần)
+    added_citizens = 0
+    valid_new = [c for c in new_citizens if str(c.get("hoTen", "") or "").strip()]
+    if cell_updates or valid_new:
+        _report(f"3/3 Đang ghi {len(cell_updates)} ô & {len(valid_new)} nhân khẩu mới vào Excel...")
         wb = openpyxl.load_workbook(manager.excel_path)
         ws = wb[manager.sheet_name] if manager.sheet_name in wb.sheetnames else wb.active
         for (r_i, c_i), (val, num_fmt) in cell_updates.items():
             cell = ws.cell(row=r_i, column=c_i, value=val)
             if num_fmt:
                 cell.number_format = num_fmt
+
+        if valid_new:
+            std_limit = 14 if has_qh else 12
+            tdvh_k = manager.find_col_key("trình độ", "văn hóa")
+            ma_ho_k = getattr(manager, "ma_ho_col_key", None)
+            ctv_k = getattr(manager, "ctv_yt_col_key", None)
+            bhyt_k = manager.find_col_key("bhyt")
+            nc_k = manager.find_extra_col_key("Ngày chết")
+            gc_k = manager.find_extra_col_key("Ghi chú chết")
+            next_row = max(ws.max_row + 1, manager.data_start_row)
+
+            for c in valid_new:
+                ho_ten = str(c.get("hoTen", "") or "").strip().upper()
+                ns_val = parse_date_input(str(c.get("ngaySinh", "") or ""))
+                nc_val = parse_date_input(str(c.get("ngayCap", "") or ""))
+                loai_cu_tru = str(c.get("loaiCuTru") or c.get("ghiChu") or "Thường trú")
+                cccd_s = str(c.get("cccd", "") or "").strip()
+                sdt_s = str(c.get("sdt", "") or "").strip()
+
+                if has_qh:
+                    ws.cell(row=next_row, column=1, value=0)
+                    ws.cell(row=next_row, column=2, value=ho_ten)
+                    ws.cell(row=next_row, column=3, value=str(c.get("quanHe", "") or "").strip())
+                    c_ns = ws.cell(row=next_row, column=4, value=ns_val)
+                    if isinstance(ns_val, datetime.datetime):
+                        c_ns.number_format = "DD/MM/YYYY"
+                    ws.cell(row=next_row, column=5, value=str(c.get("gioiTinh", "") or "").strip())
+                    c_id = ws.cell(row=next_row, column=6, value=cccd_s)
+                    c_id.number_format = "@"
+                    c_nc = ws.cell(row=next_row, column=7, value=nc_val)
+                    if isinstance(nc_val, datetime.datetime):
+                        c_nc.number_format = "DD/MM/YYYY"
+                    ws.cell(row=next_row, column=8, value=str(c.get("diaChi", "") or "").strip())
+                    ws.cell(row=next_row, column=9, value=str(c.get("ap", "") or "").strip())
+                    ws.cell(row=next_row, column=10, value=loai_cu_tru)
+                    c_sd = ws.cell(row=next_row, column=11, value=sdt_s)
+                    c_sd.number_format = "@"
+                    ws.cell(row=next_row, column=12, value=str(c.get("colL", "") or "").strip())
+                    ws.cell(row=next_row, column=13, value=str(c.get("ghiChuKhac", "") or "").strip())
+                    ws.cell(row=next_row, column=14, value=str(c.get("ghiChuExtra", "") or "").strip())
+                else:
+                    ws.cell(row=next_row, column=1, value=0)
+                    ws.cell(row=next_row, column=2, value=ho_ten)
+                    c_ns = ws.cell(row=next_row, column=3, value=ns_val)
+                    if isinstance(ns_val, datetime.datetime):
+                        c_ns.number_format = "DD/MM/YYYY"
+                    ws.cell(row=next_row, column=4, value=str(c.get("gioiTinh", "") or "").strip())
+                    c_id = ws.cell(row=next_row, column=5, value=cccd_s)
+                    c_id.number_format = "@"
+                    c_nc = ws.cell(row=next_row, column=6, value=nc_val)
+                    if isinstance(nc_val, datetime.datetime):
+                        c_nc.number_format = "DD/MM/YYYY"
+                    ws.cell(row=next_row, column=7, value=str(c.get("diaChi", "") or "").strip())
+                    ws.cell(row=next_row, column=8, value=str(c.get("ap", "") or "").strip())
+                    ws.cell(row=next_row, column=9, value=loai_cu_tru)
+                    c_sd = ws.cell(row=next_row, column=10, value=sdt_s)
+                    c_sd.number_format = "@"
+                    ws.cell(row=next_row, column=11, value=str(c.get("ghiChuKhac", "") or "").strip())
+                    ws.cell(row=next_row, column=12, value=str(c.get("colL", "") or "").strip())
+
+                cv = dict(c.get("colValues") or {}) if isinstance(c.get("colValues"), dict) else {}
+                if ma_ho_k and c.get("maHo"):
+                    cv[ma_ho_k] = str(c.get("maHo")).strip()
+                if ctv_k and c.get("ctvYt"):
+                    cv[ctv_k] = str(c.get("ctvYt")).strip()
+                if bhyt_k and c.get("bhyt"):
+                    cv[bhyt_k] = str(c.get("bhyt")).strip()
+                if nc_k and c.get("ngayChet"):
+                    cv[nc_k] = str(c.get("ngayChet")).strip()
+                if gc_k and c.get("ghiChuChet"):
+                    cv[gc_k] = str(c.get("ghiChuChet")).strip()
+
+                for cdef in manager.column_defs:
+                    c_i = cdef["col_idx"]
+                    k = cdef["key"]
+                    if c_i <= std_limit:
+                        continue
+                    v = str(cv.get(k, "") or "").strip()
+                    if k == tdvh_k and not v:
+                        v = calculate_tdvh(ns_val, str(c.get("ngaySinh", "") or ""))
+                    if v:
+                        ec = ws.cell(row=next_row, column=c_i, value=v)
+                        ec.number_format = "@"
+                next_row += 1
+                added_citizens += 1
+
+            # Đánh lại STT 1 lần duy nhất
+            stt_counter = 1
+            for r in range(manager.data_start_row, ws.max_row + 1):
+                v2 = ws.cell(row=r, column=2).value
+                if v2 is not None and str(v2).strip() != "":
+                    ws.cell(row=r, column=1, value=stt_counter)
+                    stt_counter += 1
+
         try:
             wb.save(manager.excel_path)
             wb.close()
@@ -779,40 +904,8 @@ def apply_cloud_payload_to_desktop(manager, payload):
             wb.close()
             raise FileLockedError("File Excel đang mở. Vui lòng đóng Excel trước khi đồng bộ!") from exc
 
-    # 5. Thêm nhân khẩu mới tạo từ điện thoại (nếu có)
-    added_citizens = 0
-    for c in new_citizens:
-        ho_ten = str(c.get("hoTen", "") or "").strip()
-        if not ho_ten:
-            continue
-        data_dict = {
-            "ho_ten": ho_ten,
-            "quan_he": str(c.get("quanHe", "") or ""),
-            "ngay_sinh": str(c.get("ngaySinh", "") or ""),
-            "gioi_tinh": str(c.get("gioiTinh", "") or ""),
-            "cccd": str(c.get("cccd", "") or ""),
-            "ngay_cap": str(c.get("ngayCap", "") or ""),
-            "dia_chi": str(c.get("diaChi", "") or ""),
-            "ap": str(c.get("ap", "") or ""),
-            "ghi_chu": str(c.get("loaiCuTru") or c.get("ghiChu") or "Thường trú"),
-            "sdt": str(c.get("sdt", "") or ""),
-            "col_l": str(c.get("colL", "") or ""),
-            "ghi_chu_khac": str(c.get("ghiChuKhac", "") or ""),
-            "ghi_chu_extra": str(c.get("ghiChuExtra", "") or ""),
-            "ma_ho": str(c.get("maHo", "") or ""),
-            "col_values": dict(c.get("colValues") or {}) if isinstance(c.get("colValues"), dict) else {},
-        }
-        if getattr(manager, "ma_ho_col_key", None) and c.get("maHo"):
-            data_dict["col_values"][manager.ma_ho_col_key] = str(c.get("maHo")).strip()
-        if getattr(manager, "ctv_yt_col_key", None) and c.get("ctvYt"):
-            data_dict["col_values"][manager.ctv_yt_col_key] = str(c.get("ctvYt")).strip()
-        bhyt_k = manager.find_col_key("bhyt")
-        if bhyt_k and c.get("bhyt"):
-            data_dict["col_values"][bhyt_k] = str(c.get("bhyt")).strip()
-        manager.add_record(data_dict)
-        added_citizens += 1
-
-    # 6. Nạp lại dữ liệu Excel mới nhất
+    # 5. Nạp lại dữ liệu Excel mới nhất
+    _report("3/3 Đang nạp lại bảng dữ liệu...")
     manager.load_data()
     _clear_marks_cache()
 

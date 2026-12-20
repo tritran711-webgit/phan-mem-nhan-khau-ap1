@@ -2271,22 +2271,31 @@ class CloudSyncDialog(tk.Toplevel):
         self._busy = False
 
         self.title("☁️ ĐỒNG BỘ CLOUD (ĐIỆN THOẠI ⇄ MÁY TÍNH)")
-        self.geometry("560x505")
-        self.resizable(False, False)
+        self.resizable(True, True)
         self.transient(parent)
         self.grab_set()
         self.configure(bg="#F8FAFC")
 
         self._build_ui()
-        self._center_window()
+        self._fit_and_center_window()
 
-    def _center_window(self):
+    def _safe_after(self, fn):
+        try:
+            if self.winfo_exists():
+                self.after(0, fn)
+        except Exception:
+            pass
+
+    def _fit_and_center_window(self):
         self.update_idletasks()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w = min(max(600, self.winfo_reqwidth() + 24), sw - 60)
+        h = min(max(580, self.winfo_reqheight() + 24), sh - 80)
+        self.minsize(560, min(560, h))
         pw, ph = self.parent.winfo_width(), self.parent.winfo_height()
         px, py = self.parent.winfo_rootx(), self.parent.winfo_rooty()
-        w, h = self.winfo_width(), self.winfo_height()
-        x = max(0, px + (pw - w) // 2)
-        y = max(0, py + (ph - h) // 2)
+        x = max(10, min(px + (pw - w) // 2, sw - w - 10))
+        y = max(10, min(py + (ph - h) // 2, sh - h - 40))
         self.geometry(f"{w}x{h}+{x}+{y}")
 
     def _build_ui(self):
@@ -2411,10 +2420,13 @@ class CloudSyncDialog(tk.Toplevel):
         )
         self.btn_push.pack(fill=tk.X)
 
+        self.progress = ttk.Progressbar(body, mode="indeterminate")
+        self.progress.pack(fill=tk.X, pady=(10, 0))
+
         self.lbl_status = tk.Label(
             body,
             text="Lưu ý: Khi tải về máy tính, phần mềm tự động sao lưu Excel vào thư mục Backup_YYYY_MM.\nKhi đẩy lên Cloud, Lịch họp trên điện thoại luôn được giữ nguyên.",
-            font=("Segoe UI", 8.5),
+            font=("Segoe UI", 9),
             bg="#EFF6FF",
             fg="#1E3A8A",
             justify="left",
@@ -2423,9 +2435,9 @@ class CloudSyncDialog(tk.Toplevel):
             pady=8,
             relief="solid",
             bd=1,
-            wraplength=500,
+            wraplength=540,
         )
-        self.lbl_status.pack(fill=tk.X, pady=(10, 0))
+        self.lbl_status.pack(fill=tk.X, pady=(6, 0))
 
         foot = tk.Frame(body, bg="#F8FAFC")
         foot.pack(fill=tk.X, pady=(10, 0))
@@ -2446,24 +2458,47 @@ class CloudSyncDialog(tk.Toplevel):
                 w.config(state=state_str)
             except Exception:
                 pass
+        try:
+            if busy:
+                self.progress.start(12)
+            else:
+                self.progress.stop()
+        except Exception:
+            pass
         if status_text is not None:
-            self.lbl_status.config(text=status_text, fg=fg)
+            try:
+                self.lbl_status.config(text=status_text, fg=fg)
+            except Exception:
+                pass
 
-    def _ensure_session(self):
+    def _show_error(self, err_msg, prefix="Lỗi"):
+        self._set_busy(False, f"❌ {prefix}: {err_msg}", fg="#BE123C")
+        try:
+            messagebox.showerror("Lỗi đồng bộ Cloud", f"{prefix}:\n\n{err_msg}", parent=self)
+        except Exception:
+            pass
+
+    def _ensure_session(self, email, pw, current_session):
+        """Pure helper — safe to call from a background thread (never touches tk widgets/StringVars)."""
         import cloud_sync_desktop as csd
 
-        email = self.var_email.get().strip()
-        pw = self.var_password.get()
-        session = getattr(self.parent, "_cloud_session", None)
-        if session and (not email or email.lower() == str(session["user"].get("email", "")).lower()) and not pw:
-            return session
+        email = str(email or "").strip()
+        pw = str(pw or "")
+        if (
+            current_session
+            and (not email or email.lower() == str(current_session["user"].get("email", "")).lower())
+            and not pw
+        ):
+            return current_session, False
         if not email or not pw:
             raise ValueError("Vui lòng nhập Email và Mật khẩu đăng nhập Cloud.")
         session = csd.sign_in_supabase(email, pw)
+        csd.save_desktop_cloud_session(session, remember_days=10)
+        return session, True
+
+    def _store_session_on_main(self, session):
         self.parent._cloud_session = session
         self.parent._cloud_email = session["user"]["email"]
-        csd.save_desktop_cloud_session(session, remember_days=10)
-        return session
 
     def _on_check_cloud(self):
         if self._busy:
@@ -2471,20 +2506,26 @@ class CloudSyncDialog(tk.Toplevel):
         import threading
         import cloud_sync_desktop as csd
 
-        self._set_busy(True, "Đang kiểm tra trạng thái dữ liệu trên Cloud...")
+        email = self.var_email.get().strip()
+        pw = self.var_password.get()
+        cur_session = getattr(self.parent, "_cloud_session", None)
+        self._set_busy(True, "1/2 Đang xác thực tài khoản Cloud...")
 
         def worker():
             try:
-                session = self._ensure_session()
+                session, _is_new = self._ensure_session(email, pw, cur_session)
+                self._safe_after(lambda s=session: self._store_session_on_main(s))
+                self._safe_after(lambda: self.lbl_status.config(text="2/2 Đang kiểm tra dữ liệu trên Cloud..."))
                 meta = csd.fetch_cloud_vault_meta(session)
-                self.after(0, lambda: self._finish_check(session, meta))
+                self._safe_after(lambda s=session, m=meta: self._finish_check(s, m))
             except Exception as e:
                 err_msg = str(e)
-                self.after(0, lambda: self._set_busy(False, f"❌ {err_msg}", fg="#BE123C"))
+                self._safe_after(lambda em=err_msg: self._show_error(em, "Không thể kiểm tra Cloud"))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _finish_check(self, session, meta):
+        self._store_session_on_main(session)
         if meta.get("exists"):
             upd = meta.get("updated_at", "")
             by = meta.get("updated_by_name", "")
@@ -2498,7 +2539,10 @@ class CloudSyncDialog(tk.Toplevel):
     def _on_pull(self):
         if self._busy:
             return
+        email = self.var_email.get().strip()
+        pw = self.var_password.get()
         vault_pass = self.var_vault_pass.get()
+        cur_session = getattr(self.parent, "_cloud_session", None)
         if len(vault_pass.strip()) < 6:
             messagebox.showwarning("Thiếu mật khẩu khóa", "Vui lòng nhập Mật khẩu khóa dữ liệu Cloud (tối thiểu 6 ký tự).", parent=self)
             return
@@ -2511,22 +2555,30 @@ class CloudSyncDialog(tk.Toplevel):
         import threading
         import cloud_sync_desktop as csd
 
-        self._set_busy(True, "Đang tải, giải mã AES-256-GCM và cập nhật Excel + Phiếu thu tin...")
+        self._set_busy(True, "1/3 Đang đăng nhập tài khoản Cloud...")
 
         def worker():
             try:
-                session = self._ensure_session()
+                session, _is_new = self._ensure_session(email, pw, cur_session)
+                self._safe_after(lambda s=session: self._store_session_on_main(s))
+                self._safe_after(lambda: self.lbl_status.config(text="2/3 Đang tải & giải mã AES-256-GCM từ Cloud..."))
                 res = csd.pull_encrypted_vault(session, vault_pass)
-                self.parent._cloud_vault_pass = vault_pass
-                stats = csd.apply_cloud_payload_to_desktop(self.manager, res["payload"])
-                self.after(0, lambda: self._finish_pull(res, stats))
+                self._safe_after(lambda: self.lbl_status.config(text="3/3 Đang cập nhật Excel & Phiếu thu tin..."))
+                stats = csd.apply_cloud_payload_to_desktop(
+                    self.manager,
+                    res["payload"],
+                    progress_cb=lambda msg: self._safe_after(lambda m=msg: self.lbl_status.config(text=m)),
+                )
+                self._safe_after(lambda s=session, vp=vault_pass, r=res, st=stats: self._finish_pull(s, vp, r, st))
             except Exception as e:
                 err_msg = str(e)
-                self.after(0, lambda: self._set_busy(False, f"❌ Lỗi tải về: {err_msg}", fg="#BE123C"))
+                self._safe_after(lambda em=err_msg: self._show_error(em, "Lỗi tải cập nhật"))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _finish_pull(self, res, stats):
+    def _finish_pull(self, session, vault_pass, res, stats):
+        self._store_session_on_main(session)
+        self.parent._cloud_vault_pass = vault_pass
         ep = res.get("payload") or {}
         extras = {}
         if isinstance(ep.get("meetings"), list):
@@ -2562,7 +2614,10 @@ class CloudSyncDialog(tk.Toplevel):
     def _on_push(self):
         if self._busy:
             return
+        email = self.var_email.get().strip()
+        pw = self.var_password.get()
         vault_pass = self.var_vault_pass.get()
+        cur_session = getattr(self.parent, "_cloud_session", None)
         if len(vault_pass.strip()) < 6:
             messagebox.showwarning("Thiếu mật khẩu khóa", "Vui lòng nhập Mật khẩu khóa dữ liệu Cloud (tối thiểu 6 ký tự).", parent=self)
             return
@@ -2570,28 +2625,34 @@ class CloudSyncDialog(tk.Toplevel):
         import threading
         import cloud_sync_desktop as csd
 
-        self._set_busy(True, "Đang đọc Excel + Phiếu thu tin, mã hóa AES-256-GCM và đẩy lên Cloud...")
+        self._set_busy(True, "1/3 Đang đăng nhập tài khoản Cloud...")
 
         def worker():
             try:
-                session = self._ensure_session()
+                session, _is_new = self._ensure_session(email, pw, cur_session)
+                self._safe_after(lambda s=session: self._store_session_on_main(s))
+                self._safe_after(lambda: self.lbl_status.config(text="2/3 Đang đọc Excel + Phiếu thu tin & giữ nguyên Lịch họp..."))
                 existing_payload = None
                 try:
                     existing_res = csd.pull_encrypted_vault(session, vault_pass)
                     existing_payload = existing_res.get("payload")
                 except Exception:
                     existing_payload = None
+                self.manager.flush_pending_writes()
                 payload = csd.export_desktop_to_cloud_payload(self.manager, existing_cloud_payload=existing_payload)
+                self._safe_after(lambda: self.lbl_status.config(text="3/3 Đang mã hóa AES-256-GCM và đẩy lên Cloud..."))
                 res = csd.push_encrypted_vault(session, vault_pass, payload)
-                self.parent._cloud_vault_pass = vault_pass
-                self.after(0, lambda: self._finish_push(res, bool(existing_payload and existing_payload.get("meetings"))))
+                kept = bool(existing_payload and existing_payload.get("meetings"))
+                self._safe_after(lambda s=session, vp=vault_pass, r=res, k=kept: self._finish_push(s, vp, r, k))
             except Exception as e:
                 err_msg = str(e)
-                self.after(0, lambda: self._set_busy(False, f"❌ Lỗi đẩy lên Cloud: {err_msg}", fg="#BE123C"))
+                self._safe_after(lambda em=err_msg: self._show_error(em, "Lỗi đẩy lên Cloud"))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _finish_push(self, res, kept_meetings):
+    def _finish_push(self, session, vault_pass, res, kept_meetings):
+        self._store_session_on_main(session)
+        self.parent._cloud_vault_pass = vault_pass
         self.parent._desktop_dirty_cloud = False
         try:
             self.parent.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD ✔")
