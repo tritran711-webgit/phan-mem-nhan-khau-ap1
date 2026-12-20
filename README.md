@@ -22,7 +22,13 @@ python -m http.server 8088 --directory web --bind 127.0.0.1
 ```
 Mở trình duyệt tại: `http://127.0.0.1:8088`
 
-## Triển Khai Online (Vercel + Supabase)
-1. **Vercel**: Đăng nhập https://vercel.com bằng tài khoản GitHub → **Add New Project** → chọn repo Private này (đã có sẵn `vercel.json` trỏ `outputDirectory: "web"`) → bấm **Deploy**.
-2. **Supabase**: Tạo project miễn phí tại https://supabase.com → tắt *Allow new users to sign up* → chạy file `web/supabase/schema.sql` trong SQL Editor → tạo tài khoản Admin → nhập `Supabase URL` & `Anon Key` ngay trong app (không commit khóa bí mật lên GitHub).
-3. **Cài biểu tượng App trên điện thoại**: Mở đường dẫn `https://<ten-du-an>.vercel.app` trên **Safari (iPhone)** chọn *Chia sẻ → Thêm vào MH chính*, hoặc **Chrome (Android)** chọn *⋮ → Cài đặt ứng dụng*.
+## Triển Khai Online Miễn Phí 100% Bằng GitHub Pages
+- Đã tích hợp sẵn workflow `.github/workflows/deploy-pages.yml` tự động xuất bản thư mục `web/` (kèm `web/.nojekyll`).
+1. Đẩy nhánh `main` lên GitHub (`Push origin` trên GitHub Desktop).
+2. Trên trang repo GitHub → **Settings** → **Danger Zone** → **Change repository visibility → Public** *(an toàn vì repo chỉ chứa mã nguồn & 18 hồ sơ giả lập, không có dữ liệu công dân thật)*.
+3. Vẫn trong **Settings → Pages** → ở mục *Source* chọn **GitHub Actions** → đợi ~30 giây.
+4. Đường dẫn online chính thức (có HTTPS): `https://tritran711-webgit.github.io/phan-mem-nhan-khau-ap1/`
+5. **Cài biểu tượng App trên điện thoại**: Mở đường dẫn trên bằng **Safari (iPhone)** chọn *Chia sẻ → Thêm vào MH chính*, hoặc **Chrome (Android)** chọn *⋮ → Cài đặt ứng dụng*.
+6. **Đồng bộ nhiều người (tùy chọn, miễn phí)**: Tạo project miễn phí tại https://supabase.com → tắt *Allow new users to sign up* → chạy file `web/supabase/schema.sql` trong SQL Editor → tạo tài khoản Admin → nhập `Supabase URL` & `Anon Key` ngay trong app (không commit khóa bí mật lên GitHub).
+
+*(Dự phòng nếu muốn giữ kho ở chế độ Private: dùng **Vercel Hobby** hoặc **Cloudflare Pages** miễn phí — file `vercel.json` đã cấu hình sẵn `outputDirectory: "web"`.)*
