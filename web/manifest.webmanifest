@@ -1,0 +1,26 @@
+{
+  "name": "Quản Lý Nhân Khẩu Ấp 1 - Phú Hòa Đông",
+  "short_name": "Nhân Khẩu Ấp 1",
+  "description": "Phần mềm Quản lý Nhân khẩu, Hộ gia đình và Phiếu thu tin Ấp 1 - Xã Phú Hòa Đông",
+  "lang": "vi",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0B3D91",
+  "theme_color": "#0B3D91",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

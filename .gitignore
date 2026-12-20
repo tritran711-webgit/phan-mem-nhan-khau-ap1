@@ -1,0 +1,43 @@
+# ============================================================
+# BẢO MẬT DỮ LIỆU CÔNG DÂN — TUYỆT ĐỐI KHÔNG ĐẨY LÊN GITHUB
+# ============================================================
+1.Data/
+**/1.Data/
+*.xlsx
+*.xlsm
+*.xls
+*.csv
+*.pdf
+*.db
+*.sqlite
+*.sqlite3
+
+# File cấu hình cá nhân & phiếu thu tin chứa dữ liệu thực tế
+config.json
+*phieu_thu_tin.json
+Backup_*/
+
+# Biến môi trường & khóa bí mật (Supabase / API Keys)
+.env
+.env.*
+!.env.example
+
+# Thư mục phần mềm tách biệt (không đưa lên repo Nhân khẩu)
+QUAN_LY_TAI_CHINH/
+
+# ============================================================
+# FILE ĐÓNG GÓI, TẠM THỜI & MÔI TRƯỜNG PHÁT TRIỂN
+# ============================================================
+dist/
+build/
+__pycache__/
+*.py[cod]
+*.exe
+*.zip
+*.spec
+.venv/
+venv/
+scratch/
+node_modules/
+.DS_Store
+Thumbs.db
