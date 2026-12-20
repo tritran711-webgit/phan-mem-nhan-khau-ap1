@@ -1,8 +1,4 @@
-import {
-  DEMO_ACCOUNTS,
-  INITIAL_MOCK_CITIZENS,
-  OFFICIAL_HAMLETS
-} from "./mock-data.js";
+import { OFFICIAL_HAMLETS } from "./mock-data.js";
 import {
   decryptData,
   downloadEncryptedBackup
@@ -25,6 +21,7 @@ import {
   BPTT_STOP_SLOTS,
   SECTION_FIELDS,
   SECTION_META,
+  createEmptyMarksStore,
   getAllowedSections,
   getMemberFieldValue,
   getMemberMarks,
@@ -34,7 +31,6 @@ import {
   prepareReportData,
   saveMemberSectionFields,
   saveReportHeader,
-  seedMarksStoreFromCitizens,
   setMemberMark
 } from "./phieu-engine.js";
 import {
@@ -72,39 +68,24 @@ import {
   parseUserDateInput
 } from "./utils.js";
 
-/**
- * Tạo bản sao dữ liệu mẫu ban đầu kèm cờ chuẩn hóa
- */
-function createInitialMockList() {
-  return INITIAL_MOCK_CITIZENS.map((c) => ({
-    ...c,
-    rowIdx: c.id,
-    marks: [...c.marks],
-    isChet: isChet(c),
-    diaChiNorm: normalizeAddress(c.diaChi)
-  }));
-}
-
-/**
- * Trạng thái ứng dụng (Module 1 + Module 2 + Module 3)
- */
 const _today = new Date();
-const _initialCitizens = createInitialMockList();
 
+/**
+ * Trạng thái ứng dụng (Bản chính thức — không chứa dữ liệu giả lập)
+ */
 const state = {
   user: null,
-  selectedLoginRole: "admin",
   activeTab: "citizens", // citizens | households | phieu | reports | security
-  citizens: _initialCitizens,
-  excelMeta: null, // null = đang dùng dữ liệu mẫu
-  dataSourceLabel: "Dữ liệu mẫu (18 hồ sơ)",
+  citizens: [],
+  excelMeta: null,
+  dataSourceLabel: "Chưa nạp dữ liệu",
   reportDate: {
     day: _today.getDate(),
     month: _today.getMonth() + 1,
     year: _today.getFullYear()
   },
   reportHeader: loadReportHeader(),
-  marksStore: seedMarksStoreFromCitizens(_initialCitizens, _today.getMonth() + 1, _today.getFullYear()),
+  marksStore: createEmptyMarksStore(),
   drawerEditSection: null, // { memberId, secNum, subSlot }
   filters: {
     search: "",
@@ -128,13 +109,13 @@ const state = {
   citizenModal: null, // { mode: 'add' | 'edit', record }
   deleteConfirm: null, // { id, hoTen }
   exportModal: null, // { open: true, selectedCols: Set }
-  loginMode: isCloudConfigured() ? "cloud" : "demo", // cloud | demo
   cloudSession: null,
   cloudVaultMeta: null,
   cloudUnlockModal: null, // { mode: 'unlock' | 'push', meta, error, busy }
   sessionVaultPass: "", // chỉ giữ trong RAM phiên hiện tại, xóa sạch khi đăng xuất
   auditLogs: [],
   loginError: "",
+  loginBusy: false,
   pwaPromptEvent: null
 };
 
@@ -365,11 +346,6 @@ function getRecordsForExport(filtered) {
 // RENDER: LOGIN GATE
 // ============================================================================
 function renderLoginGate() {
-  const role = state.selectedLoginRole;
-  const acct = DEMO_ACCOUNTS[role];
-  const cfg = getCloudConfig();
-  const configured = Boolean(cfg.supabaseUrl && cfg.supabaseAnonKey);
-
   return `
     <div class="login-gate">
       <div class="login-card">
@@ -379,97 +355,29 @@ function renderLoginGate() {
           <h1 class="login-title">QUẢN LÝ NHÂN KHẨU ẤP 1</h1>
         </div>
 
-        <div class="login-role-pills" style="margin-bottom:14px;">
-          <button type="button" class="role-pill ${state.loginMode === "demo" ? "active" : ""}" data-login-mode="demo">
-            <div class="role-pill-title">Cục bộ / Xem thử</div>
-            <div class="role-pill-sub">Mở Excel tại máy ngay</div>
-          </button>
-          <button type="button" class="role-pill ${state.loginMode === "cloud" ? "active" : ""}" data-login-mode="cloud">
-            <div class="role-pill-title">Đăng nhập Cloud</div>
-            <div class="role-pill-sub">Supabase · Nhiều người</div>
-          </button>
-        </div>
-
         ${
           state.loginError
-            ? `<div style="margin-bottom:12px;padding:9px 11px;border-radius:10px;background:var(--rose-100);color:var(--rose-700);font-size:12.5px;font-weight:600;">${escapeHtml(state.loginError)}</div>`
+            ? `<div style="margin-bottom:14px;padding:10px 12px;border-radius:10px;background:var(--rose-100);color:var(--rose-700);font-size:12.5px;font-weight:600;">${escapeHtml(state.loginError)}</div>`
             : ""
         }
 
-        ${
-          state.loginMode === "cloud"
-            ? `
-              ${
-                !configured
-                  ? `
-                    <form id="loginCloudConfigForm" style="padding:12px;border-radius:12px;background:var(--slate-50);border:1px solid var(--slate-200);margin-bottom:12px;">
-                      <div style="font-size:12px;font-weight:700;color:var(--royal-900);margin-bottom:8px;">Thiết lập kết nối Supabase (chỉ nhập 1 lần)</div>
-                      <div class="form-group" style="margin-bottom:8px;">
-                        <label class="form-label" style="font-size:11.5px;">Supabase Project URL</label>
-                        <input name="supabaseUrl" class="form-input" style="padding:7px 10px;font-size:12.5px;" required placeholder="https://xxxx.supabase.co" value="${escapeHtml(cfg.supabaseUrl)}" />
-                      </div>
-                      <div class="form-group" style="margin-bottom:8px;">
-                        <label class="form-label" style="font-size:11.5px;">Supabase Anon Public Key</label>
-                        <input name="supabaseAnonKey" class="form-input mono" style="padding:7px 10px;font-size:12px;" required placeholder="eyJhbGci..." value="${escapeHtml(cfg.supabaseAnonKey)}" />
-                      </div>
-                      <button type="submit" class="btn btn-soft btn-full btn-sm">Lưu cấu hình kết nối Cloud</button>
-                    </form>
-                  `
-                  : `<div class="login-notice" style="margin-bottom:12px;">
-                      <span style="color:var(--royal-800);flex-shrink:0;">${ICONS.shield}</span>
-                      <div><strong>Đã kết nối Cloud:</strong> ${escapeHtml(cfg.supabaseUrl.replace(/^https?:\/\//, ""))}</div>
-                     </div>`
-              }
-              <form id="cloudLoginForm">
-                <div class="form-group">
-                  <label class="form-label">Email tài khoản được cấp</label>
-                  <input name="email" type="email" class="form-input" required placeholder="canbo@gmail.com" autocomplete="username" />
-                </div>
-                <div class="form-group">
-                  <label class="form-label">Mật khẩu</label>
-                  <input name="password" type="password" class="form-input" required placeholder="Nhập mật khẩu..." autocomplete="current-password" />
-                </div>
-                <button type="submit" class="btn btn-primary btn-full" ${configured ? "" : "disabled"}>
-                  ${ICONS.lock}
-                  <span>Đăng nhập Cloud (Supabase)</span>
-                </button>
-              </form>
-            `
-            : `
-              <div class="login-notice">
-                <span style="color:var(--royal-800);flex-shrink:0;margin-top:1px;">${ICONS.shield}</span>
-                <div>
-                  <strong>Chế độ Cục bộ an toàn (Không tải dữ liệu lên mạng)</strong><br/>
-                  Vào thẳng để dùng dữ liệu mẫu hoặc nạp file Excel gốc từ máy tính.
-                </div>
-              </div>
+        <form id="cloudLoginForm">
+          <div class="form-group">
+            <label class="form-label" for="loginEmail">Email tài khoản</label>
+            <input id="loginEmail" name="email" type="email" class="form-input" required placeholder="Nhập email được cấp..." autocomplete="username" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="loginPassword">Mật khẩu</label>
+            <input id="loginPassword" name="password" type="password" class="form-input" required placeholder="Nhập mật khẩu..." autocomplete="current-password" />
+          </div>
+          <button type="submit" class="btn btn-primary btn-full" ${state.loginBusy ? "disabled" : ""}>
+            ${ICONS.lock}
+            <span>${state.loginBusy ? "Đang xác thực..." : "Đăng nhập hệ thống"}</span>
+          </button>
+        </form>
 
-              <div class="login-role-pills">
-                <button type="button" class="role-pill ${role === "admin" ? "active" : ""}" data-select-role="admin">
-                  <div class="role-pill-title">Quản trị viên</div>
-                  <div class="role-pill-sub">Trần Văn Trí · Toàn Ấp 1</div>
-                </button>
-                <button type="button" class="role-pill ${role === "ctv" ? "active" : ""}" data-select-role="ctv">
-                  <div class="role-pill-title">CTV Y tế (RLS)</div>
-                  <div class="role-pill-sub">Cô Lan · Chỉ Ấp Bến Cỏ</div>
-                </button>
-              </div>
-
-              <form id="loginForm">
-                <div class="form-group">
-                  <label class="form-label">Tài khoản được cấp</label>
-                  <input type="email" class="form-input" value="${escapeHtml(acct.email)}" readonly />
-                </div>
-                <button type="submit" class="btn btn-primary btn-full">
-                  ${ICONS.lock}
-                  <span>Vào ứng dụng ngay</span>
-                </button>
-              </form>
-            `
-        }
-
-        <div style="text-align:center;margin-top:14px;font-size:12px;color:var(--slate-500);">
-          Không hỗ trợ tự đăng ký công khai · Bảo vệ dữ liệu công dân
+        <div style="text-align:center;margin-top:16px;font-size:12px;color:var(--slate-500);">
+          Chỉ dành cho cán bộ được cấp tài khoản · Bảo vệ dữ liệu công dân
         </div>
       </div>
     </div>
@@ -503,7 +411,7 @@ function renderCitizensView() {
           <span class="kpi-icon">${ICONS.users}</span>
         </div>
         <div class="kpi-value tabular-nums">${formatNumber(stats.total)}</div>
-        <div class="kpi-sub">${isFiltered ? "Theo điều kiện lọc" : (state.user.scopeHamlet ? `Khu vực ${state.user.scopeHamlet}` : `Nguồn: ${escapeHtml(state.excelMeta ? "Excel gốc" : "Dữ liệu mẫu")}`)}</div>
+        <div class="kpi-sub">${isFiltered ? "Theo điều kiện lọc" : (state.user.scopeHamlet ? `Khu vực ${state.user.scopeHamlet}` : (state.citizens.length ? "Toàn Ấp 1" : "Chưa nạp dữ liệu"))}</div>
       </div>
 
       <div class="kpi-card" style="--kpi-color:var(--gold-600);--kpi-bg:var(--gold-50);">
@@ -614,6 +522,29 @@ function renderCitizensView() {
         ${isFiltered ? `<button type="button" id="resetFilterBtn" class="btn btn-secondary btn-sm">Xóa lọc</button>` : ""}
       </div>
     </div>
+
+    ${
+      scoped.length === 0
+        ? `
+          <div class="panel-card" style="padding:28px 20px;text-align:center;margin-bottom:16px;">
+            <div style="font-size:16px;font-weight:800;color:var(--royal-900);margin-bottom:6px;">Chưa có dữ liệu nhân khẩu trong phiên làm việc</div>
+            <p style="margin:0 0 16px;font-size:13px;color:var(--slate-600);max-width:480px;margin-left:auto;margin-right:auto;">
+              Nếu anh đã lưu dữ liệu trên Cloud, bấm <strong>Tải từ Cloud</strong> để giải mã ngay. Hoặc bấm <strong>Nạp File Excel gốc (.xlsx)</strong> từ máy tính rồi nhấn nút vàng <strong>Lưu Cloud</strong> để đồng bộ sang điện thoại.
+            </p>
+            <div style="display:flex;justify-content:center;flex-wrap:wrap;gap:10px;">
+              <button type="button" class="btn btn-primary" data-trigger-excel-import>
+                ${ICONS.upload}
+                <span>Nạp File Excel gốc (.xlsx)</span>
+              </button>
+              <button type="button" class="btn btn-soft" id="emptyStatePullCloudBtn">
+                ${ICONS.download}
+                <span>Tải dữ liệu từ Cloud</span>
+              </button>
+            </div>
+          </div>
+        `
+        : ""
+    }
 
     <!-- Main List Card (Bulk Toolbar + Table / Mobile Cards + Pagination) -->
     <div class="panel-card" style="overflow:hidden;">
@@ -950,11 +881,6 @@ function renderReportsView() {
             Nguồn đang nạp: <strong>${escapeHtml(state.dataSourceLabel)}</strong> (${formatNumber(scoped.length)} nhân khẩu). Tính toán khớp 100% với bản Desktop.
           </p>
         </div>
-        ${
-          state.excelMeta
-            ? `<button type="button" id="restoreMockBtn" class="btn btn-secondary btn-sm">Quay về dữ liệu mẫu</button>`
-            : `<span class="badge badge-blue">Chưa nạp Excel thật</span>`
-        }
       </div>
 
       <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -1188,22 +1114,6 @@ function renderCloudSyncCard() {
         <span class="badge ${isCloudUser ? "badge-emerald" : "badge-gold"}">${isCloudUser ? "Đã đăng nhập Cloud" : "Chưa đăng nhập Cloud"}</span>
       </div>
 
-      <form id="cloudConfigForm" style="padding:14px;border-radius:12px;background:var(--slate-50);border:1px solid var(--slate-200);margin-bottom:12px;">
-        <div class="grid-2">
-          <div class="form-group" style="margin-bottom:0;">
-            <label class="form-label">Supabase Project URL</label>
-            <input name="supabaseUrl" class="form-input" placeholder="https://xxxx.supabase.co" value="${escapeHtml(cfg.supabaseUrl)}" />
-          </div>
-          <div class="form-group" style="margin-bottom:0;">
-            <label class="form-label">Supabase Anon Public Key</label>
-            <input name="supabaseAnonKey" class="form-input mono" placeholder="eyJhbGci..." value="${escapeHtml(cfg.supabaseAnonKey)}" />
-          </div>
-        </div>
-        <div style="display:flex;justify-content:flex-end;margin-top:10px;">
-          <button type="submit" class="btn btn-soft btn-sm">Lưu cấu hình Supabase</button>
-        </div>
-      </form>
-
       <div style="padding:14px;border-radius:12px;background:var(--slate-50);border:1px solid var(--slate-200);">
         <div class="form-group" style="margin-bottom:10px;">
           <label class="form-label" for="cloudVaultPass">Mật khẩu khóa dữ liệu Cloud (khu vực: <strong>${escapeHtml(scopeKey)}</strong>)</label>
@@ -1225,9 +1135,30 @@ function renderCloudSyncCard() {
           }
         </div>
         <div id="cloudSyncStatus" class="enc-status-msg" style="color:var(--slate-500);">
-          ${isCloudUser ? `Sẵn sàng đồng bộ cho tài khoản ${escapeHtml(state.user.email)}.` : "Hãy đăng xuất và chọn tab \"Đăng nhập Cloud\" ở màn hình đăng nhập để bật đồng bộ nhiều thiết bị."}
+          ${isCloudUser ? `Sẵn sàng đồng bộ cho tài khoản ${escapeHtml(state.user.email)}.` : "Hãy đăng nhập bằng tài khoản được cấp để đồng bộ dữ liệu Cloud."}
         </div>
       </div>
+
+      <details style="margin-top:12px;">
+        <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--slate-500);user-select:none;">
+          Cấu hình máy chủ nâng cao (Quản trị viên)
+        </summary>
+        <form id="cloudConfigForm" style="margin-top:10px;padding:14px;border-radius:12px;background:var(--slate-50);border:1px solid var(--slate-200);">
+          <div class="grid-2">
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Server URL</label>
+              <input name="supabaseUrl" class="form-input" placeholder="https://xxxx.supabase.co" value="${escapeHtml(cfg.supabaseUrl)}" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Publishable / Anon Key</label>
+              <input name="supabaseAnonKey" class="form-input mono" placeholder="sb_publishable_..." value="${escapeHtml(cfg.supabaseAnonKey)}" />
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+            <button type="submit" class="btn btn-soft btn-sm">Lưu cấu hình máy chủ</button>
+          </div>
+        </form>
+      </details>
 
       ${
         state.auditLogs.length
@@ -1881,38 +1812,17 @@ function renderApp(focusId = null, selStart = null) {
 // EVENT BINDINGS
 // ============================================================================
 function bindLoginEvents() {
-  document.querySelectorAll("[data-login-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.loginMode = btn.dataset.loginMode;
-      state.loginError = "";
-      renderApp();
-    });
-  });
-
-  document.querySelectorAll("[data-select-role]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.selectedLoginRole = btn.dataset.selectRole;
-      renderApp();
-    });
-  });
-
-  document.getElementById("loginCloudConfigForm")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    saveCloudConfig({
-      supabaseUrl: fd.get("supabaseUrl"),
-      supabaseAnonKey: fd.get("supabaseAnonKey")
-    });
-    state.loginError = "";
-    renderApp();
-  });
-
   document.getElementById("cloudLoginForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     state.loginError = "";
+    state.loginBusy = true;
+    const emailVal = fd.get("email");
+    const passVal = fd.get("password");
+    renderApp();
     try {
-      const session = await signInWithSupabase(fd.get("email"), fd.get("password"));
+      const session = await signInWithSupabase(emailVal, passVal);
+      state.loginBusy = false;
       state.cloudSession = session;
       state.user = session.user;
       state.filters.hamlet = state.user.scopeHamlet || "ALL";
@@ -1928,23 +1838,13 @@ function bindLoginEvents() {
       } else {
         state.cloudUnlockModal = null;
         renderApp();
-        showToast("Đăng nhập Cloud thành công! Bấm 'Mở Excel' nạp file dữ liệu rồi bấm 'Lưu Cloud' để đồng bộ.");
+        showToast("Đăng nhập thành công! Bấm 'Mở Excel' nạp file dữ liệu rồi bấm 'Lưu Cloud' để đồng bộ.");
       }
     } catch (err) {
-      state.loginError = err?.message || "Đăng nhập Cloud thất bại.";
+      state.loginBusy = false;
+      state.loginError = err?.message || "Sai email hoặc mật khẩu đăng nhập.";
       renderApp();
     }
-  });
-
-  document.getElementById("loginForm")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    state.cloudSession = null;
-    state.user = DEMO_ACCOUNTS[state.selectedLoginRole];
-    state.filters.hamlet = state.user.scopeHamlet || "ALL";
-    state.activeTab = "citizens";
-    state.page = 1;
-    renderApp();
-    showToast(`Chào mừng ${state.user.name} (${state.user.roleLabel})`);
   });
 }
 
@@ -2533,17 +2433,6 @@ function bindAppEvents() {
       showToast(err?.message || "Lỗi xuất Excel chuẩn gốc.");
     }
   });
-  document.getElementById("restoreMockBtn")?.addEventListener("click", () => {
-    state.citizens = createInitialMockList();
-    state.excelMeta = null;
-    state.dataSourceLabel = "Dữ liệu mẫu (18 hồ sơ)";
-    state.selectedIds.clear();
-    state.filters.onlySelected = false;
-    state.drawerTargetId = null;
-    state.page = 1;
-    renderApp();
-    showToast("Đã quay về bộ dữ liệu mẫu (18 hồ sơ giả lập).");
-  });
 
   // Encrypted backup export & import (.nkenc) with separate per-column status messages
   const setStatus = (elId, msg, isError = false) => {
@@ -2655,6 +2544,18 @@ function bindAppEvents() {
       renderApp("modalVaultPassInput");
     }
   };
+
+  document.getElementById("emptyStatePullCloudBtn")?.addEventListener("click", async () => {
+    if (!state.cloudSession) return;
+    const meta = await checkCloudVaultMeta(state.cloudSession);
+    state.cloudVaultMeta = meta;
+    if (meta?.exists) {
+      state.cloudUnlockModal = { mode: "unlock", meta, error: "", busy: false };
+      renderApp("modalVaultPassInput");
+    } else {
+      showToast("Chưa có dữ liệu trên Cloud. Hãy bấm 'Mở Excel' nạp file dữ liệu rồi bấm 'Lưu Cloud'.");
+    }
+  });
 
   document.getElementById("quickCloudSyncBtn")?.addEventListener("click", handleQuickCloudSync);
   document.getElementById("mobileQuickCloudSyncBtn")?.addEventListener("click", handleQuickCloudSync);
@@ -2831,8 +2732,14 @@ window.addEventListener("beforeinstallprompt", (e) => {
 });
 
 if ("serviceWorker" in navigator) {
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (refreshing) return;
+    refreshing = true;
+    window.location.reload();
+  });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker.register("./sw.js").then((reg) => reg.update()).catch(() => {});
   });
 }
 
