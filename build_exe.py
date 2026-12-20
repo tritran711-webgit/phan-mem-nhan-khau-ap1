@@ -23,6 +23,9 @@ def build():
         "--collect-all=pypdfium2",
         "--collect-all=pypdfium2_raw",
         "--hidden-import=PIL.ImageTk",
+        "--hidden-import=cryptography",
+        "--hidden-import=cryptography.hazmat.primitives.ciphers.aead",
+        "--hidden-import=requests",
     ]
     if os.path.exists(icon_ico):
         cmd.extend([f"--icon={icon_ico}", f"--add-data={icon_ico};."])

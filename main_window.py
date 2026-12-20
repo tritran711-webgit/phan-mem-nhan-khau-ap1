@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import ctypes
 
-from config import get_last_excel_path, set_last_excel_path, get_resource_path
+from config import get_last_excel_path, set_last_excel_path, get_resource_path, load_config, save_config
 from excel_handler import ExcelPopulationManager, FileLockedError
 from ui_components import StatCard, bind_date_auto_slash
 from household_panel import HouseholdPanel, HouseholdDialog
@@ -91,6 +91,9 @@ class MainWindow(tk.Tk):
         self.filter_only_selected = False
         self._filter_after_id = None
         self._tree_render_job = None
+        self._cloud_session = None
+        self._cloud_vault_pass = ""
+        self._cloud_email = load_config().get("last_cloud_email", "")
 
         self._setup_style()
         self._build_ui()
@@ -202,6 +205,22 @@ class MainWindow(tk.Tk):
         self.style.map("Refresh.TButton",
             background=[("active", "#E2E8F0"), ("pressed", "#CBD5E1")],
             foreground=[("active", "#1E293B"), ("pressed", "#0F172A")]
+        )
+
+        # 2a. Cloud Sync Button (Soft Royal Blue)
+        self.style.configure(
+            "Cloud.TButton",
+            font=("Segoe UI", 10, "bold"),
+            background="#EFF6FF",
+            foreground="#1D4ED8",
+            bordercolor="#93C5FD",
+            lightcolor="#EFF6FF",
+            darkcolor="#93C5FD",
+            padding=(10, 5)
+        )
+        self.style.map("Cloud.TButton",
+            background=[("active", "#DBEAFE"), ("pressed", "#BFDBFE")],
+            foreground=[("active", "#1E40AF"), ("pressed", "#1E3A8A")]
         )
 
         # 2b. Active Filter Button (Soft Sky Blue)
@@ -390,6 +409,9 @@ class MainWindow(tk.Tk):
 
         btn_refresh = ttk.Button(top_frame, text="🔄 LÀM MỚI", command=self._on_refresh, style="Refresh.TButton")
         btn_refresh.pack(side=tk.RIGHT, padx=5)
+
+        btn_cloud_sync = ttk.Button(top_frame, text="☁️ ĐỒNG BỘ CLOUD", command=self._on_open_cloud_sync, style="Cloud.TButton")
+        btn_cloud_sync.pack(side=tk.RIGHT, padx=5)
 
         # Statistics Bar: 13 Metrics matching user reference image exactly
         stats_outer = ttk.Frame(self, padding=(12, 2, 12, 6))
@@ -2129,4 +2151,325 @@ class MainWindow(tk.Tk):
             messagebox.showwarning("Cảnh báo", "Vui lòng chọn file Excel dữ liệu trước!")
             return
         SummaryReportDialog(self, self.manager)
+
+    def _on_open_cloud_sync(self):
+        """Open 2-way Supabase Cloud Sync dialog (AES-256-GCM)."""
+        if not self.manager or not self.manager.excel_path:
+            messagebox.showwarning("Cảnh báo", "Vui lòng chọn file Excel dữ liệu trước khi đồng bộ Cloud!")
+            return
+        CloudSyncDialog(self, self.manager, on_synced_callback=self._on_data_modified)
+
+
+class CloudSyncDialog(tk.Toplevel):
+    """Hộp thoại đồng bộ 2 chiều Supabase Cloud (AES-256-GCM) giữa Điện thoại và Phần mềm Máy tính."""
+
+    def __init__(self, parent, manager, on_synced_callback=None):
+        super().__init__(parent)
+        self.parent = parent
+        self.manager = manager
+        self.on_synced_callback = on_synced_callback
+        self._busy = False
+
+        self.title("☁️ ĐỒNG BỘ CLOUD (ĐIỆN THOẠI ⇄ MÁY TÍNH)")
+        self.geometry("560x470")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        self.configure(bg="#F8FAFC")
+
+        self._build_ui()
+        self._center_window()
+
+    def _center_window(self):
+        self.update_idletasks()
+        pw, ph = self.parent.winfo_width(), self.parent.winfo_height()
+        px, py = self.parent.winfo_rootx(), self.parent.winfo_rooty()
+        w, h = self.winfo_width(), self.winfo_height()
+        x = max(0, px + (pw - w) // 2)
+        y = max(0, py + (ph - h) // 2)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+
+    def _build_ui(self):
+        hdr = tk.Frame(self, bg="#0B3D91", padx=18, pady=12)
+        hdr.pack(fill=tk.X)
+        tk.Label(
+            hdr,
+            text="☁️ ĐỒNG BỘ DỮ LIỆU MÃ HÓA (AES-256-GCM)",
+            font=("Segoe UI", 12, "bold"),
+            bg="#0B3D91",
+            fg="#FFFFFF",
+            anchor="w",
+        ).pack(fill=tk.X)
+        tk.Label(
+            hdr,
+            text="Đồng bộ nhân khẩu & Phiếu thu tin Ô 1–8 giữa App điện thoại và file Excel máy tính.",
+            font=("Segoe UI", 9),
+            bg="#0B3D91",
+            fg="#DBEAFE",
+            anchor="w",
+        ).pack(fill=tk.X, pady=(2, 0))
+
+        body = tk.Frame(self, bg="#F8FAFC", padx=18, pady=14)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        # Credentials Box
+        cred_box = tk.LabelFrame(
+            body,
+            text=" Tài khoản Cloud Supabase ",
+            font=("Segoe UI", 9, "bold"),
+            bg="#FFFFFF",
+            fg="#0B3D91",
+            padx=12,
+            pady=10,
+        )
+        cred_box.pack(fill=tk.X, pady=(0, 10))
+
+        self.var_email = tk.StringVar(value=getattr(self.parent, "_cloud_email", "") or "")
+        self.var_password = tk.StringVar(value="")
+        self.var_vault_pass = tk.StringVar(value=getattr(self.parent, "_cloud_vault_pass", "") or "")
+
+        tk.Label(cred_box, text="Email tài khoản Cloud:", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#334155").grid(row=0, column=0, sticky="w", pady=4)
+        ent_email = tk.Entry(cred_box, textvariable=self.var_email, font=("Segoe UI", 10), width=36, relief="solid", bd=1)
+        ent_email.grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        has_session = bool(getattr(self.parent, "_cloud_session", None))
+        lbl_pw_text = "Mật khẩu đăng nhập:" if not has_session else "Mật khẩu đăng nhập (để trống nếu giữ phiên):"
+        tk.Label(cred_box, text=lbl_pw_text, font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#334155").grid(row=1, column=0, sticky="w", pady=4)
+        ent_pw = tk.Entry(cred_box, textvariable=self.var_password, show="•", font=("Segoe UI", 10), width=36, relief="solid", bd=1)
+        ent_pw.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        tk.Label(cred_box, text="Mật khẩu khóa dữ liệu Cloud:", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#334155").grid(row=2, column=0, sticky="w", pady=4)
+        ent_vp = tk.Entry(cred_box, textvariable=self.var_vault_pass, show="•", font=("Segoe UI", 10), width=36, relief="solid", bd=1)
+        ent_vp.grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=4)
+
+        cred_box.columnconfigure(1, weight=1)
+
+        # Status & Check button
+        meta_row = tk.Frame(body, bg="#F8FAFC")
+        meta_row.pack(fill=tk.X, pady=(0, 8))
+        self.lbl_meta = tk.Label(
+            meta_row,
+            text="Trạng thái: Chưa kiểm tra bản dữ liệu trên Cloud." if not has_session else f"Đang đăng nhập: {self.parent._cloud_session['user']['email']}",
+            font=("Segoe UI", 9, "italic"),
+            bg="#F8FAFC",
+            fg="#475569",
+            anchor="w",
+        )
+        self.lbl_meta.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.btn_check = ttk.Button(meta_row, text="Kiểm tra Cloud", command=self._on_check_cloud, style="Refresh.TButton")
+        self.btn_check.pack(side=tk.RIGHT)
+
+        # Action Buttons
+        btn_frame = tk.Frame(body, bg="#F8FAFC")
+        btn_frame.pack(fill=tk.X, pady=(4, 8))
+
+        self.btn_pull = tk.Button(
+            btn_frame,
+            text="⬇  1. TẢI CẬP NHẬT TỪ ĐIỆN THOẠI / CLOUD VỀ MÁY TÍNH",
+            font=("Segoe UI", 10, "bold"),
+            bg="#1D4ED8",
+            fg="#FFFFFF",
+            activebackground="#1E40AF",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            padx=12,
+            pady=10,
+            cursor="hand2",
+            command=self._on_pull,
+        )
+        self.btn_pull.pack(fill=tk.X, pady=(0, 8))
+
+        self.btn_push = tk.Button(
+            btn_frame,
+            text="⬆  2. ĐẨY DỮ LIỆU MÁY TÍNH LÊN CLOUD (SANG ĐIỆN THOẠI)",
+            font=("Segoe UI", 10, "bold"),
+            bg="#D97706",
+            fg="#FFFFFF",
+            activebackground="#B45309",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            padx=12,
+            pady=10,
+            cursor="hand2",
+            command=self._on_push,
+        )
+        self.btn_push.pack(fill=tk.X)
+
+        self.lbl_status = tk.Label(
+            body,
+            text="Lưu ý: Khi tải về máy tính, phần mềm tự động sao lưu Excel vào thư mục Backup_YYYY_MM.\nKhi đẩy lên Cloud, Lịch họp trên điện thoại luôn được giữ nguyên.",
+            font=("Segoe UI", 8.5),
+            bg="#EFF6FF",
+            fg="#1E3A8A",
+            justify="left",
+            anchor="w",
+            padx=10,
+            pady=8,
+            relief="solid",
+            bd=1,
+            wraplength=500,
+        )
+        self.lbl_status.pack(fill=tk.X, pady=(10, 0))
+
+        foot = tk.Frame(body, bg="#F8FAFC")
+        foot.pack(fill=tk.X, pady=(10, 0))
+        ttk.Button(foot, text="Đóng", command=self.destroy, style="Cancel.TButton").pack(side=tk.RIGHT)
+
+        if not self.var_email.get().strip():
+            ent_email.focus_set()
+        elif not has_session and not self.var_password.get():
+            ent_pw.focus_set()
+        else:
+            ent_vp.focus_set()
+
+    def _set_busy(self, busy, status_text=None, fg="#1E3A8A"):
+        self._busy = busy
+        state_str = "disabled" if busy else "normal"
+        for w in (self.btn_pull, self.btn_push, self.btn_check):
+            try:
+                w.config(state=state_str)
+            except Exception:
+                pass
+        if status_text is not None:
+            self.lbl_status.config(text=status_text, fg=fg)
+
+    def _ensure_session(self):
+        import cloud_sync_desktop as csd
+
+        email = self.var_email.get().strip()
+        pw = self.var_password.get()
+        session = getattr(self.parent, "_cloud_session", None)
+        if session and (not email or email.lower() == str(session["user"].get("email", "")).lower()) and not pw:
+            return session
+        if not email or not pw:
+            raise ValueError("Vui lòng nhập Email và Mật khẩu đăng nhập Cloud.")
+        session = csd.sign_in_supabase(email, pw)
+        self.parent._cloud_session = session
+        self.parent._cloud_email = session["user"]["email"]
+        cfg = load_config()
+        cfg["last_cloud_email"] = session["user"]["email"]
+        save_config(cfg)
+        return session
+
+    def _on_check_cloud(self):
+        if self._busy:
+            return
+        import threading
+        import cloud_sync_desktop as csd
+
+        self._set_busy(True, "Đang kiểm tra trạng thái dữ liệu trên Cloud...")
+
+        def worker():
+            try:
+                session = self._ensure_session()
+                meta = csd.fetch_cloud_vault_meta(session)
+                self.after(0, lambda: self._finish_check(session, meta))
+            except Exception as e:
+                err_msg = str(e)
+                self.after(0, lambda: self._set_busy(False, f"❌ {err_msg}", fg="#BE123C"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_check(self, session, meta):
+        if meta.get("exists"):
+            upd = meta.get("updated_at", "")
+            by = meta.get("updated_by_name", "")
+            cnt = meta.get("record_count", 0)
+            self.lbl_meta.config(text=f"Cloud: {cnt:,} hồ sơ · Cập nhật: {upd[:19].replace('T', ' ')} ({by})")
+            self._set_busy(False, f"✔ Đã kết nối tài khoản {session['user']['email']}. Phát hiện {cnt:,} hồ sơ trên Cloud.", fg="#047857")
+        else:
+            self.lbl_meta.config(text="Cloud: Chưa có dữ liệu.")
+            self._set_busy(False, f"✔ Đã kết nối {session['user']['email']}, chưa có bản dữ liệu nào trên Cloud.", fg="#B45309")
+
+    def _on_pull(self):
+        if self._busy:
+            return
+        vault_pass = self.var_vault_pass.get()
+        if len(vault_pass.strip()) < 6:
+            messagebox.showwarning("Thiếu mật khẩu khóa", "Vui lòng nhập Mật khẩu khóa dữ liệu Cloud (tối thiểu 6 ký tự).", parent=self)
+            return
+        try:
+            self.manager.check_file_writable()
+        except FileLockedError as fe:
+            messagebox.showerror("File Excel đang mở", str(fe), parent=self)
+            return
+
+        import threading
+        import cloud_sync_desktop as csd
+
+        self._set_busy(True, "Đang tải, giải mã AES-256-GCM và cập nhật Excel + Phiếu thu tin...")
+
+        def worker():
+            try:
+                session = self._ensure_session()
+                res = csd.pull_encrypted_vault(session, vault_pass)
+                self.parent._cloud_vault_pass = vault_pass
+                stats = csd.apply_cloud_payload_to_desktop(self.manager, res["payload"])
+                self.after(0, lambda: self._finish_pull(res, stats))
+            except Exception as e:
+                err_msg = str(e)
+                self.after(0, lambda: self._set_busy(False, f"❌ Lỗi tải về: {err_msg}", fg="#BE123C"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_pull(self, res, stats):
+        if callable(self.on_synced_callback):
+            self.on_synced_callback()
+        msg = (
+            f"Đã tải cập nhật từ Cloud ({res.get('scope_key', '')}) thành công!\n\n"
+            f"• Nhân khẩu cập nhật: {stats['updated_citizens']}\n"
+            f"• Nhân khẩu thêm mới: {stats['added_citizens']}\n"
+            f"• Ô 1–8 (đánh dấu tháng): {stats['synced_marks']}\n"
+            f"• Chi tiết ô (Ngày chết, BPTT...): {stats['synced_fields']}\n"
+            f"• Tổng số dòng hiện tại: {stats['desktop_total']:,}"
+        )
+        if stats.get("backup_path"):
+            msg += f"\n\nBản sao lưu an toàn đã tạo tại:\n{stats['backup_path']}"
+        self._set_busy(False, f"✔ Đã đồng bộ xong về máy tính ({stats['updated_citizens']} cập nhật, {stats['added_citizens']} mới, {stats['synced_marks']} mục Ô 1–8).", fg="#047857")
+        messagebox.showinfo("Đồng bộ thành công", msg, parent=self)
+
+    def _on_push(self):
+        if self._busy:
+            return
+        vault_pass = self.var_vault_pass.get()
+        if len(vault_pass.strip()) < 6:
+            messagebox.showwarning("Thiếu mật khẩu khóa", "Vui lòng nhập Mật khẩu khóa dữ liệu Cloud (tối thiểu 6 ký tự).", parent=self)
+            return
+
+        import threading
+        import cloud_sync_desktop as csd
+
+        self._set_busy(True, "Đang đọc Excel + Phiếu thu tin, mã hóa AES-256-GCM và đẩy lên Cloud...")
+
+        def worker():
+            try:
+                session = self._ensure_session()
+                existing_payload = None
+                try:
+                    existing_res = csd.pull_encrypted_vault(session, vault_pass)
+                    existing_payload = existing_res.get("payload")
+                except Exception:
+                    existing_payload = None
+                payload = csd.export_desktop_to_cloud_payload(self.manager, existing_cloud_payload=existing_payload)
+                res = csd.push_encrypted_vault(session, vault_pass, payload)
+                self.parent._cloud_vault_pass = vault_pass
+                self.after(0, lambda: self._finish_push(res, bool(existing_payload and existing_payload.get("meetings"))))
+            except Exception as e:
+                err_msg = str(e)
+                self.after(0, lambda: self._set_busy(False, f"❌ Lỗi đẩy lên Cloud: {err_msg}", fg="#BE123C"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_push(self, res, kept_meetings):
+        note = " (đã giữ nguyên Lịch họp trên Cloud)" if kept_meetings else ""
+        self._set_busy(
+            False,
+            f"✔ Đã mã hóa & đẩy {res['record_count']:,} hồ sơ lên Cloud{note}.",
+            fg="#047857",
+        )
+        messagebox.showinfo(
+            "Đẩy dữ liệu thành công",
+            f"Đã mã hóa AES-256-GCM và đẩy {res['record_count']:,} hồ sơ (kèm Phiếu thu tin Ô 1–8) lên Cloud{note}!\n\nMở lại app điện thoại để xem dữ liệu mới nhất.",
+            parent=self,
+        )
 

@@ -29,6 +29,7 @@ import {
   getMemberMarks,
   isMale18Plus,
   loadReportHeader,
+  normalizeMarksStore,
   prepareFormData,
   prepareReportData,
   saveMemberSectionFields,
@@ -137,6 +138,8 @@ const state = {
   cloudSession: null,
   cloudVaultMeta: null,
   cloudUnlockModal: null, // { mode: 'unlock' | 'push', meta, error, busy }
+  cloudSyncState: "idle", // idle | syncing | synced | dirty | error
+  cloudSyncMessage: "",
   sessionVaultPass: "", // chỉ giữ trong RAM phiên hiện tại, xóa sạch khi đăng xuất
   auditLogs: [],
   meetings: loadMeetingsLocal(),
@@ -180,6 +183,113 @@ function getSessionVaultPass() {
 }
 
 let __filterTimer = null;
+let __autoSyncQueue = Promise.resolve();
+
+function getCloudSyncLabelHtml() {
+  if (!state.cloudSession) return "";
+  if (state.cloudSyncState === "syncing") {
+    return `<span style="color:var(--royal-800);font-weight:700;">☁️ Đang đồng bộ lên Cloud...</span>`;
+  }
+  if (state.cloudSyncState === "synced") {
+    return `<span style="color:var(--emerald-700);font-weight:700;">✔ Đã đồng bộ lên Cloud${state.cloudSyncMessage ? ` (${escapeHtml(state.cloudSyncMessage)})` : ""}</span>`;
+  }
+  if (state.cloudSyncState === "error") {
+    return `<span style="color:var(--rose-700);font-weight:700;">⚠ Chưa đẩy được lên Cloud — bấm nút Cloud để thử lại</span>`;
+  }
+  if (state.cloudSyncState === "dirty") {
+    return `<span style="color:var(--gold-600);font-weight:700;">⚠ Có thay đổi chưa đồng bộ — bấm nút Cloud để lưu</span>`;
+  }
+  return "";
+}
+
+function updateCloudSyncIndicatorsDom() {
+  const drawerEl = document.getElementById("drawerSyncStatus");
+  if (drawerEl) {
+    const html = getCloudSyncLabelHtml();
+    drawerEl.innerHTML = html;
+    drawerEl.classList.toggle("hidden", !html);
+  }
+  const deskBtn = document.getElementById("quickCloudSyncBtn");
+  if (deskBtn) {
+    const label =
+      state.cloudSyncState === "syncing"
+        ? "Đang lưu..."
+        : state.cloudSyncState === "error" || state.cloudSyncState === "dirty"
+          ? "Lưu Cloud*"
+          : "Lưu Cloud";
+    const span = deskBtn.querySelector("span");
+    if (span) span.textContent = label;
+    deskBtn.disabled = state.cloudSyncState === "syncing";
+  }
+  const mobBtn = document.getElementById("mobileQuickCloudSyncBtn");
+  if (mobBtn) {
+    const txt =
+      state.cloudSyncState === "syncing"
+        ? "Đang lưu..."
+        : state.cloudSyncState === "error" || state.cloudSyncState === "dirty"
+          ? "Cloud*"
+          : "Cloud";
+    mobBtn.innerHTML = `${ICONS.upload} ${txt}`;
+    mobBtn.disabled = state.cloudSyncState === "syncing";
+  }
+}
+
+function triggerAutoCloudSync(successToastText = "", localOnlyToastText = "") {
+  if (!state.cloudSession) {
+    if (localOnlyToastText) showToast(localOnlyToastText);
+    return Promise.resolve(false);
+  }
+  const pass = getSessionVaultPass();
+  if (!pass) {
+    state.cloudSyncState = "dirty";
+    state.cloudSyncMessage = "";
+    updateCloudSyncIndicatorsDom();
+    showToast(
+      localOnlyToastText
+        ? `${localOnlyToastText} (Bấm nút "Cloud" để nhập mật khẩu khóa và đồng bộ lên máy chủ)`
+        : "Đã lưu tạm trên máy. Bấm nút 'Cloud' để nhập mật khẩu khóa và đồng bộ."
+    );
+    return Promise.resolve(false);
+  }
+
+  state.cloudSyncState = "syncing";
+  state.cloudSyncMessage = "";
+  updateCloudSyncIndicatorsDom();
+
+  __autoSyncQueue = __autoSyncQueue.then(async () => {
+    try {
+      const res = await pushEncryptedVaultToCloud({
+        session: state.cloudSession,
+        citizens: getScopedCitizens(),
+        marksStore: state.marksStore,
+        reportHeader: state.reportHeader,
+        meetings: prepareMeetingsForCloudSync(state.meetings),
+        passphrase: pass
+      });
+      const nowTime = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+      state.cloudVaultMeta = {
+        exists: true,
+        scopeKey: res.scopeKey,
+        recordCount: res.recordCount,
+        updatedAt: res.updatedAt,
+        updatedByName: state.user?.name || ""
+      };
+      state.cloudSyncState = "synced";
+      state.cloudSyncMessage = nowTime;
+      updateCloudSyncIndicatorsDom();
+      if (successToastText) showToast(successToastText);
+      return true;
+    } catch (err) {
+      state.cloudSyncState = "error";
+      state.cloudSyncMessage = err?.message || "";
+      updateCloudSyncIndicatorsDom();
+      showToast("Đã lưu tạm trên máy, chưa đẩy được lên Cloud — bấm nút Cloud để thử lại!");
+      return false;
+    }
+  });
+
+  return __autoSyncQueue;
+}
 
 // ============================================================================
 // SVG ICONS
@@ -669,6 +779,7 @@ function renderCitizensView() {
                       const isHead = isChuHo(c);
                       const recChet = isChet(c);
                       const checked = state.selectedIds.has(c.id);
+                      const liveMarks = getMemberMarks(state.marksStore, c, state.reportDate.month, state.reportDate.year);
                       return `
                         <tr class="${recChet ? "row-deceased" : ""}" data-open-citizen="${c.id}">
                           <td class="checkbox-cell" data-stop-prop>
@@ -678,7 +789,7 @@ function renderCitizensView() {
                             <div class="citizen-name">${escapeHtml(c.hoTen)}</div>
                             <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;">
                               ${recChet ? `<span class="badge badge-rose">Đã mất</span>` : ""}
-                              ${c.marks.map((m) => `<span class="badge badge-emerald">Ô ${escapeHtml(m)}</span>`).join("")}
+                              ${liveMarks.map((m) => `<span class="badge badge-emerald">Ô ${escapeHtml(m)}</span>`).join("")}
                             </div>
                           </td>
                           <td>
@@ -723,6 +834,7 @@ function renderCitizensView() {
                   const isHead = isChuHo(c);
                   const recChet = isChet(c);
                   const checked = state.selectedIds.has(c.id);
+                  const liveMarks = getMemberMarks(state.marksStore, c, state.reportDate.month, state.reportDate.year);
                   return `
                     <div class="mobile-citizen-card ${recChet ? "card-deceased" : ""}" data-open-citizen="${c.id}">
                       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -733,6 +845,11 @@ function renderCitizensView() {
                             <div class="citizen-sub tabular-nums">
                               ${escapeHtml(c.ngaySinh)}${age !== null ? ` (${age}t)` : ""} · ${escapeHtml(c.gioiTinh || "—")} · CCCD: <span class="mono">${escapeHtml(formatCCCD(c.cccd))}</span>
                             </div>
+                            ${
+                              liveMarks.length
+                                ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">${liveMarks.map((m) => `<span class="badge badge-emerald">Ô ${escapeHtml(m)}</span>`).join("")}</div>`
+                                : ""
+                            }
                           </div>
                         </div>
                         <span class="badge ${recChet ? "badge-rose" : (isHead ? "badge-gold" : "badge-blue")}">${escapeHtml(recChet ? "Đã mất" : (c.quanHe || "—"))}</span>
@@ -1898,6 +2015,9 @@ function renderHouseholdDrawer() {
               <input id="drawerYearInput" type="number" class="filter-select" style="padding:3px 6px;font-size:12px;width:68px;text-align:center;" min="2000" max="2100" value="${year}" />
             </div>
           </div>
+          <div id="drawerSyncStatus" class="${getCloudSyncLabelHtml() ? "" : "hidden"}" style="font-size:12px;padding:6px 10px;border-radius:9px;background:var(--white);border:1px solid var(--slate-200);text-align:center;">
+            ${getCloudSyncLabelHtml()}
+          </div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <span style="font-size:12px;font-weight:700;text-transform:uppercase;color:var(--slate-500);">Thành viên cùng hộ (đúng thứ tự)</span>
@@ -2757,12 +2877,21 @@ function bindAppEvents() {
     const ed = state.drawerEditSection;
     if (!ed) return;
     const member = state.citizens.find((c) => c.id === ed.memberId);
+    const secLabel = `Ô ${ed.secNum}`;
+    const mm = String(state.reportDate.month).padStart(2, "0");
+    const yy = state.reportDate.year;
     if (member) {
       setMemberMark(state.marksStore, member, ed.secNum, false, state.reportDate.month, state.reportDate.year);
-      showToast(`Đã bỏ tích Ô ${ed.secNum} cho ${member.hoTen}`);
+      showToast(`Đã bỏ tích ${secLabel} cho ${member.hoTen}`);
     }
     state.drawerEditSection = null;
     renderApp();
+    if (member) {
+      triggerAutoCloudSync(
+        `✔ Đã bỏ tích ${secLabel} (T${mm}/${yy}) & đồng bộ lên Cloud!`,
+        `Đã bỏ tích ${secLabel} cho ${member.hoTen}`
+      );
+    }
   });
 
   document.getElementById("secFieldsForm")?.addEventListener("submit", (e) => {
@@ -2779,9 +2908,14 @@ function bindAppEvents() {
     }
     saveMemberSectionFields(state.marksStore, member, fieldsObj, state.reportDate.month, state.reportDate.year, state.excelMeta);
     setMemberMark(state.marksStore, member, secNum, true, state.reportDate.month, state.reportDate.year);
+    const mm = String(state.reportDate.month).padStart(2, "0");
+    const yy = state.reportDate.year;
     state.drawerEditSection = null;
     renderApp();
-    showToast(`Đã lưu Ô ${secNum} (T${String(state.reportDate.month).padStart(2, "0")}/${state.reportDate.year}) cho ${member.hoTen}`);
+    triggerAutoCloudSync(
+      `✔ Đã lưu Ô ${secNum} (T${mm}/${yy}) & đồng bộ lên Cloud!`,
+      `Đã lưu Ô ${secNum} (T${mm}/${yy}) cho ${member.hoTen}`
+    );
   });
 
   // Module 4: Print A0/CTV & P0/CTV for current household
@@ -2846,7 +2980,10 @@ function bindAppEvents() {
       xa: String(fd.get("xa") || "").trim()
     };
     saveReportHeader(state.reportHeader);
-    showToast("Đã lưu cấu hình tiêu đề báo cáo!");
+    triggerAutoCloudSync(
+      "✔ Đã lưu cấu hình tiêu đề báo cáo & đồng bộ lên Cloud!",
+      "Đã lưu cấu hình tiêu đề báo cáo!"
+    );
   });
 
   // CRUD Add / Edit
@@ -2969,7 +3106,7 @@ function bindAppEvents() {
     saveMeetingsLocal(state.meetings);
     state.meetingDeleteConfirm = null;
     renderApp();
-    showToast("Đã xóa lịch họp!");
+    triggerAutoCloudSync("✔ Đã xóa lịch họp & đồng bộ lên Cloud!", "Đã xóa lịch họp!");
   });
 
   document.querySelectorAll("[data-download-ics]").forEach((btn) => {
@@ -3015,7 +3152,10 @@ function bindAppEvents() {
       mtg.updatedAt = new Date().toISOString();
       saveMeetingsLocal(state.meetings);
       renderApp();
-      showToast(`Đã đính kèm ${added} tệp vào lịch họp!`);
+      triggerAutoCloudSync(
+        `✔ Đã đính kèm ${added} tệp & đồng bộ lên Cloud!`,
+        `Đã đính kèm ${added} tệp vào lịch họp!`
+      );
     }
   });
 
@@ -3203,8 +3343,13 @@ function bindAppEvents() {
     }
 
     saveMeetingsLocal(state.meetings);
+    const isEditMtg = state.meetingModal.mode === "edit";
     state.meetingModal = null;
     renderApp();
+    triggerAutoCloudSync(
+      isEditMtg ? "✔ Đã cập nhật lịch họp & đồng bộ lên Cloud!" : "✔ Đã thêm lịch họp mới & đồng bộ lên Cloud!",
+      isEditMtg ? "Đã cập nhật lịch họp!" : "Đã thêm lịch họp mới!"
+    );
   });
   document.getElementById("addMemberSameHouseBtn")?.addEventListener("click", () => {
     const sample = state.citizens.find((c) => c.id === state.drawerTargetId);
@@ -3258,12 +3403,13 @@ function bindAppEvents() {
     payload.tdvh = calculateTdvh(ngaySinh);
     payload.isChet = isChet(payload);
 
+    let citizenToast = "";
     if (state.citizenModal.mode === "edit") {
       const idx = state.citizens.findIndex((c) => c.id === state.citizenModal.record.id);
       if (idx !== -1) {
         state.citizens[idx] = { ...state.citizens[idx], ...payload };
       }
-      showToast("Đã cập nhật thông tin nhân khẩu!");
+      citizenToast = "Đã cập nhật thông tin nhân khẩu!";
     } else {
       const nextId = Math.max(0, ...state.citizens.map((c) => c.id)) + 1;
       const newRec = {
@@ -3280,10 +3426,11 @@ function bindAppEvents() {
         ...payload
       };
       state.citizens.unshift(newRec);
-      showToast("Đã thêm nhân khẩu mới!");
+      citizenToast = "Đã thêm nhân khẩu mới!";
     }
     state.citizenModal = null;
     renderApp();
+    triggerAutoCloudSync(`✔ ${citizenToast.replace(/!$/, "")} & đồng bộ lên Cloud!`, citizenToast);
   });
 
   // Delete citizen with confirmation
@@ -3309,7 +3456,10 @@ function bindAppEvents() {
     if (state.drawerTargetId === delId) state.drawerTargetId = null;
     state.deleteConfirm = null;
     renderApp();
-    showToast("Đã xóa hồ sơ nhân khẩu khỏi danh sách đang làm việc.");
+    triggerAutoCloudSync(
+      "✔ Đã xóa hồ sơ nhân khẩu & đồng bộ lên Cloud!",
+      "Đã xóa hồ sơ nhân khẩu khỏi danh sách đang làm việc."
+    );
   });
 
   // Export Column Picker Modal
@@ -3469,7 +3619,7 @@ function bindAppEvents() {
         marks: Array.isArray(c.marks) ? [...c.marks] : []
       }));
       if (decrypted?.marksStore && typeof decrypted.marksStore === "object") {
-        state.marksStore = decrypted.marksStore;
+        state.marksStore = normalizeMarksStore(decrypted.marksStore);
       }
       if (decrypted?.reportHeader && typeof decrypted.reportHeader === "object") {
         state.reportHeader = { ...state.reportHeader, ...decrypted.reportHeader };
@@ -3510,13 +3660,16 @@ function bindAppEvents() {
         meetings: prepareMeetingsForCloudSync(state.meetings),
         passphrase: state.sessionVaultPass
       });
-      state.cloudVaultMeta = {
+        state.cloudVaultMeta = {
         exists: true,
         scopeKey: res.scopeKey,
         recordCount: res.recordCount,
         updatedAt: res.updatedAt,
         updatedByName: state.user?.name || ""
       };
+      state.cloudSyncState = "synced";
+      state.cloudSyncMessage = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+      updateCloudSyncIndicatorsDom();
       showToast(`Đã lưu mã hóa ${formatNumber(res.recordCount)} hồ sơ lên Cloud!`);
     } catch (err) {
       state.cloudUnlockModal = {
@@ -3572,7 +3725,7 @@ function bindAppEvents() {
           id: c.id ?? idx + 1,
           marks: Array.isArray(c.marks) ? [...c.marks] : []
         }));
-        if (payload?.marksStore) state.marksStore = payload.marksStore;
+        if (payload?.marksStore) state.marksStore = normalizeMarksStore(payload.marksStore);
         if (payload?.reportHeader) {
           state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
           saveReportHeader(state.reportHeader);
@@ -3583,6 +3736,8 @@ function bindAppEvents() {
           hydrateMeetingsFromLocalDb(state.meetings).catch(() => {});
         }
         setSessionVaultPass(pass);
+        state.cloudSyncState = "synced";
+        state.cloudSyncMessage = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
         state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
         state.cloudVaultMeta = {
           exists: true,
@@ -3614,6 +3769,8 @@ function bindAppEvents() {
           updatedAt: res.updatedAt,
           updatedByName: state.user?.name || ""
         };
+        state.cloudSyncState = "synced";
+        state.cloudSyncMessage = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
         state.cloudUnlockModal = null;
         renderApp();
         showToast(`Đã mã hóa & lưu ${formatNumber(res.recordCount)} hồ sơ lên Cloud!`);
@@ -3650,6 +3807,9 @@ function bindAppEvents() {
         passphrase: pass
       });
       setSessionVaultPass(pass);
+      state.cloudSyncState = "synced";
+      state.cloudSyncMessage = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+      updateCloudSyncIndicatorsDom();
       setStatus("cloudSyncStatus", `Đã đồng bộ ${formatNumber(res.recordCount)} hồ sơ (mã hóa) lên khu vực "${res.scopeKey}".`);
       showToast("Đã đẩy dữ liệu mã hóa lên Cloud!");
     } catch (err) {
@@ -3672,7 +3832,7 @@ function bindAppEvents() {
         id: c.id ?? idx + 1,
         marks: Array.isArray(c.marks) ? [...c.marks] : []
       }));
-      if (payload?.marksStore) state.marksStore = payload.marksStore;
+      if (payload?.marksStore) state.marksStore = normalizeMarksStore(payload.marksStore);
       if (payload?.reportHeader) {
         state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
         saveReportHeader(state.reportHeader);
@@ -3682,6 +3842,8 @@ function bindAppEvents() {
         saveMeetingsLocal(state.meetings);
         hydrateMeetingsFromLocalDb(state.meetings).catch(() => {});
       }
+      state.cloudSyncState = "synced";
+      state.cloudSyncMessage = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
       state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
       setSessionVaultPass(pass);
       state.selectedIds.clear();
@@ -3727,6 +3889,13 @@ function bindAppEvents() {
 window.addEventListener("beforeinstallprompt", (e) => {
   e.preventDefault();
   state.pwaPromptEvent = e;
+});
+
+window.addEventListener("beforeunload", (e) => {
+  if (state.cloudSyncState === "syncing") {
+    e.preventDefault();
+    e.returnValue = "Đang đồng bộ dữ liệu lên Cloud, vui lòng chờ hoàn tất.";
+  }
 });
 
 if ("serviceWorker" in navigator) {
@@ -3830,7 +3999,7 @@ async function bootstrapApp() {
             id: c.id ?? idx + 1,
             marks: Array.isArray(c.marks) ? [...c.marks] : []
           }));
-          if (payload?.marksStore) state.marksStore = payload.marksStore;
+          if (payload?.marksStore) state.marksStore = normalizeMarksStore(payload.marksStore);
           if (payload?.reportHeader) {
             state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
             saveReportHeader(state.reportHeader);
@@ -3841,6 +4010,8 @@ async function bootstrapApp() {
             hydrateMeetingsFromLocalDb(state.meetings).catch(() => {});
           }
           state.sessionVaultPass = savedPass;
+          state.cloudSyncState = "synced";
+          state.cloudSyncMessage = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
           state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
           state.cloudVaultMeta = {
             exists: true,

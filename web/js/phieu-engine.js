@@ -286,6 +286,44 @@ export function createEmptyMarksStore() {
   return { marks: {}, fields: {} };
 }
 
+export function normalizeMarksStore(raw) {
+  const store = createEmptyMarksStore();
+  if (!raw || typeof raw !== "object") return store;
+  if (raw.marks && typeof raw.marks === "object" && !Array.isArray(raw.marks)) {
+    for (const [mk, bucket] of Object.entries(raw.marks)) {
+      if (bucket && typeof bucket === "object" && !Array.isArray(bucket)) {
+        store.marks[mk] = {};
+        for (const [mkey, arr] of Object.entries(bucket)) {
+          if (Array.isArray(arr)) {
+            const nums = [...new Set(arr.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 8))].sort((a, b) => a - b);
+            if (nums.length) store.marks[mk][mkey] = nums;
+          }
+        }
+        if (!Object.keys(store.marks[mk]).length) delete store.marks[mk];
+      }
+    }
+  }
+  if (raw.fields && typeof raw.fields === "object" && !Array.isArray(raw.fields)) {
+    for (const [mk, bucket] of Object.entries(raw.fields)) {
+      if (bucket && typeof bucket === "object" && !Array.isArray(bucket)) {
+        store.fields[mk] = {};
+        for (const [mkey, fobj] of Object.entries(bucket)) {
+          if (fobj && typeof fobj === "object" && !Array.isArray(fobj)) {
+            const clean = {};
+            for (const [fk, fv] of Object.entries(fobj)) {
+              const s = String(fv ?? "").trim();
+              if (s) clean[fk] = s;
+            }
+            if (Object.keys(clean).length) store.fields[mk][mkey] = clean;
+          }
+        }
+        if (!Object.keys(store.fields[mk]).length) delete store.fields[mk];
+      }
+    }
+  }
+  return store;
+}
+
 export function seedMarksStoreFromCitizens(citizens, month, year) {
   const store = createEmptyMarksStore();
   const mk = monthKey(month, year);
@@ -313,9 +351,10 @@ export function getMemberMarks(store, m, month, year) {
 }
 
 export function setMemberMark(store, m, secNum, checked, month, year) {
+  if (!store.marks || typeof store.marks !== "object") store.marks = {};
   const mk = monthKey(month, year);
   const key = memberKey(m);
-  const cur = new Set(store?.marks?.[mk]?.[key] || []);
+  const cur = new Set(store.marks[mk]?.[key] || []);
   if (checked) cur.add(Number(secNum));
   else cur.delete(Number(secNum));
   store.marks[mk] = store.marks[mk] || {};
@@ -375,6 +414,7 @@ export function getMemberFieldValue(store, m, fieldKey, colTitle, month, year, e
 }
 
 export function saveMemberSectionFields(store, m, fieldsObj, month, year, excelMeta = null) {
+  if (!store.fields || typeof store.fields !== "object") store.fields = {};
   const mk = monthKey(month, year);
   const key = memberKey(m);
   store.fields[mk] = store.fields[mk] || {};
