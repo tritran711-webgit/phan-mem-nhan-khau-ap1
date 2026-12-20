@@ -1,11 +1,13 @@
 /**
  * CẤU HÌNH KẾT NỐI SUPABASE (MODULE 5)
- * - AN TOÀN KHI ĐẨY LÊN GITHUB: Để trống mặc định tại đây.
- * - Bạn có thể nhập Supabase URL & Anon Key trực tiếp trên giao diện ứng dụng
- *   (lưu trên trình duyệt qua localStorage), không cần commit khóa lên GitHub.
- * - LƯU Ý: TUYỆT ĐỐI KHÔNG bao giờ dán `service_role_key` vào frontend!
+ * - Chỉ chứa Project URL & Publishable Key CÔNG KHAI (an toàn khi đẩy GitHub).
+ * - Đã xác minh trên Supabase:
+ *   + Đã tắt tự đăng ký công khai (`disable_signup: true`).
+ *   + Đã bật Row Level Security (RLS) chặn 401 mọi truy cập chưa đăng nhập.
+ *   + Dữ liệu nhân khẩu thật được mã hóa AES-256-GCM ngay trên trình duyệt.
+ * - TUYỆT ĐỐI KHÔNG bao giờ đặt khóa bí mật `service_role` / Secret key vào đây!
  */
 export const DEFAULT_CLOUD_CONFIG = {
-  supabaseUrl: "",
-  supabaseAnonKey: ""
+  supabaseUrl: "https://mybvxrrlwhrogthdsktn.supabase.co",
+  supabaseAnonKey: "sb_publishable_EvCjlCEJBuOwIlUK9ag2_Q_AZv1rdJv"
 };

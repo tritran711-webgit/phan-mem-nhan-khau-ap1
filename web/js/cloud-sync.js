@@ -226,6 +226,44 @@ export async function pushEncryptedVaultToCloud({
 }
 
 /**
+ * Kiểm tra xem khu vực hiện tại đã có bản dữ liệu mã hóa trên Cloud hay chưa
+ * (chỉ đọc metadata: số hồ sơ, thời gian cập nhật, người cập nhật).
+ */
+export async function checkCloudVaultMeta(session, scopeKey = "ALL_AP1") {
+  const cfg = getCloudConfig();
+  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey || !session?.accessToken) {
+    return { exists: false, scopeKey };
+  }
+  const targetScope = session.user.scopeHamlet || scopeKey || "ALL_AP1";
+  try {
+    const res = await fetch(
+      `${cfg.supabaseUrl}/rest/v1/encrypted_vaults?scope_key=eq.${encodeURIComponent(targetScope)}&is_deleted=eq.false&select=scope_key,record_count,updated_at,updated_by_name`,
+      {
+        headers: {
+          apikey: cfg.supabaseAnonKey,
+          Authorization: `Bearer ${session.accessToken}`
+        }
+      }
+    );
+    if (!res.ok) return { exists: false, scopeKey: targetScope };
+    const rows = await res.json().catch(() => []);
+    if (!Array.isArray(rows) || !rows.length) {
+      return { exists: false, scopeKey: targetScope };
+    }
+    const row = rows[0];
+    return {
+      exists: true,
+      scopeKey: row.scope_key || targetScope,
+      recordCount: Number(row.record_count) || 0,
+      updatedAt: row.updated_at || "",
+      updatedByName: row.updated_by_name || ""
+    };
+  } catch {
+    return { exists: false, scopeKey: targetScope };
+  }
+}
+
+/**
  * Tải gói mã hóa từ Supabase và giải mã bằng mật khẩu khóa ngay trên trình duyệt
  */
 export async function pullEncryptedVaultFromCloud({

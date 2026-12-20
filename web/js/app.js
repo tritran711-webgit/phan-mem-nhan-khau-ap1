@@ -8,6 +8,7 @@ import {
   downloadEncryptedBackup
 } from "./crypto.js";
 import {
+  checkCloudVaultMeta,
   fetchAuditLogs,
   getCloudConfig,
   isCloudConfigured,
@@ -129,6 +130,9 @@ const state = {
   exportModal: null, // { open: true, selectedCols: Set }
   loginMode: isCloudConfigured() ? "cloud" : "demo", // cloud | demo
   cloudSession: null,
+  cloudVaultMeta: null,
+  cloudUnlockModal: null, // { mode: 'unlock' | 'push', meta, error, busy }
+  sessionVaultPass: "", // chỉ giữ trong RAM phiên hiện tại, xóa sạch khi đăng xuất
   auditLogs: [],
   loginError: "",
   pwaPromptEvent: null
@@ -1579,6 +1583,61 @@ function renderDeleteConfirmModal() {
   `;
 }
 
+function renderCloudUnlockModal() {
+  const modal = state.cloudUnlockModal;
+  if (!modal || !state.cloudSession) return "";
+  const isUnlock = modal.mode === "unlock";
+  const scopeKey = state.user?.scopeHamlet || "ALL_AP1";
+  const meta = modal.meta || state.cloudVaultMeta;
+  const updatedStr = meta?.updatedAt ? new Date(meta.updatedAt).toLocaleString("vi-VN") : "";
+
+  return `
+    <div class="modal-backdrop" id="cloudUnlockBackdrop">
+      <div class="modal-box" style="max-width:440px;">
+        <div style="padding:16px 20px;background:linear-gradient(135deg, var(--royal-900), var(--royal-800));color:var(--white);display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:15px;">${isUnlock ? "Mở Khóa Dữ Liệu Cloud" : "Lưu Mã Hóa Lên Cloud"}</strong>
+          <button type="button" id="closeCloudUnlockBtn" class="logout-btn">${ICONS.close}</button>
+        </div>
+        <form id="cloudUnlockForm" style="padding:18px 20px;">
+          ${
+            isUnlock
+              ? `<div class="login-notice" style="margin-bottom:12px;">
+                  <span style="color:var(--royal-800);flex-shrink:0;">${ICONS.shield}</span>
+                  <div>
+                    Phát hiện <strong>${formatNumber(meta?.recordCount || 0)} hồ sơ</strong> đã mã hóa trên Cloud
+                    (khu vực <strong>${escapeHtml(meta?.scopeKey || scopeKey)}</strong>)${updatedStr ? ` · cập nhật lúc ${escapeHtml(updatedStr)}` : ""}.
+                  </div>
+                 </div>`
+              : `<div class="login-notice" style="margin-bottom:12px;">
+                  <span style="color:var(--royal-800);flex-shrink:0;">${ICONS.lock}</span>
+                  <div>
+                    Mã hóa <strong>AES-256-GCM</strong> toàn bộ <strong>${formatNumber(getScopedCitizens().length)} hồ sơ</strong>
+                    và lưu lên Cloud (khu vực <strong>${escapeHtml(scopeKey)}</strong>).
+                  </div>
+                 </div>`
+          }
+          ${
+            modal.error
+              ? `<div style="margin-bottom:10px;padding:8px 10px;border-radius:9px;background:var(--rose-100);color:var(--rose-700);font-size:12.5px;font-weight:600;">${escapeHtml(modal.error)}</div>`
+              : ""
+          }
+          <div class="form-group">
+            <label class="form-label" for="modalVaultPassInput">Mật khẩu khóa dữ liệu Cloud (tối thiểu 6 ký tự)</label>
+            <input id="modalVaultPassInput" name="vaultPass" type="password" class="form-input" required placeholder="Nhập mật khẩu khóa dữ liệu..." autocomplete="${isUnlock ? "current-password" : "new-password"}" />
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+            <button type="button" id="skipCloudUnlockBtn" class="btn btn-secondary">${isUnlock ? "Để sau" : "Hủy"}</button>
+            <button type="submit" class="btn btn-primary" ${modal.busy ? "disabled" : ""}>
+              ${isUnlock ? ICONS.download : ICONS.upload}
+              <span>${modal.busy ? "Đang xử lý..." : (isUnlock ? "Giải mã & Tải dữ liệu ngay" : "Mã hóa & Lưu lên Cloud")}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
 function renderExportModal() {
   if (!state.exportModal?.open) return "";
   const colOptions = getExportColumnOptions(state.excelMeta);
@@ -1726,6 +1785,14 @@ function renderApp(focusId = null, selStart = null) {
           </div>
           <div class="topbar-actions">
             <span class="badge ${state.excelMeta ? "badge-blue" : "badge-emerald"}">${escapeHtml(state.dataSourceLabel)}</span>
+            ${
+              state.cloudSession
+                ? `<button type="button" class="btn btn-gold" id="quickCloudSyncBtn">
+                    ${ICONS.upload}
+                    <span>Lưu Cloud</span>
+                   </button>`
+                : ""
+            }
             <button type="button" class="btn btn-secondary" data-trigger-excel-import>
               ${ICONS.upload}
               <span>Mở Excel</span>
@@ -1746,7 +1813,14 @@ function renderApp(focusId = null, selStart = null) {
                 <div style="font-size:11.5px;opacity:0.85;">${escapeHtml(state.user.roleLabel)}</div>
               </div>
             </div>
-            <button type="button" class="logout-btn" id="mobileLogoutBtn">${ICONS.lock} Khóa</button>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${
+                state.cloudSession
+                  ? `<button type="button" class="logout-btn" id="mobileQuickCloudSyncBtn" title="Lưu dữ liệu mã hóa lên Cloud">${ICONS.upload} Cloud</button>`
+                  : ""
+              }
+              <button type="button" class="logout-btn" id="mobileLogoutBtn">${ICONS.lock} Khóa</button>
+            </div>
           </div>
           ${
             state.activeTab === "citizens"
@@ -1784,6 +1858,7 @@ function renderApp(focusId = null, selStart = null) {
     ${renderCitizenModal()}
     ${renderDeleteConfirmModal()}
     ${renderExportModal()}
+    ${renderCloudUnlockModal()}
     <div id="toast" class="hidden" style="position:fixed;bottom:84px;left:50%;transform:translateX(-50%);background:var(--royal-950);color:#fff;padding:10px 18px;border-radius:999px;font-size:13px;font-weight:600;box-shadow:var(--shadow-md);z-index:90;max-width:92vw;text-align:center;"></div>
   `;
 
@@ -1843,8 +1918,18 @@ function bindLoginEvents() {
       state.filters.hamlet = state.user.scopeHamlet || "ALL";
       state.activeTab = "citizens";
       state.page = 1;
-      renderApp();
-      showToast(`Đăng nhập Cloud thành công: ${state.user.name}`);
+      state.sessionVaultPass = "";
+
+      const meta = await checkCloudVaultMeta(session);
+      state.cloudVaultMeta = meta;
+      if (meta?.exists) {
+        state.cloudUnlockModal = { mode: "unlock", meta, error: "", busy: false };
+        renderApp("modalVaultPassInput");
+      } else {
+        state.cloudUnlockModal = null;
+        renderApp();
+        showToast("Đăng nhập Cloud thành công! Bấm 'Mở Excel' nạp file dữ liệu rồi bấm 'Lưu Cloud' để đồng bộ.");
+      }
     } catch (err) {
       state.loginError = err?.message || "Đăng nhập Cloud thất bại.";
       renderApp();
@@ -1920,6 +2005,9 @@ function bindAppEvents() {
         signOutSupabase(state.cloudSession.accessToken).catch(() => {});
       }
       state.cloudSession = null;
+      state.cloudVaultMeta = null;
+      state.cloudUnlockModal = null;
+      state.sessionVaultPass = "";
       state.auditLogs = [];
       state.user = null;
       state.drawerTargetId = null;
@@ -2529,6 +2617,120 @@ function bindAppEvents() {
     } catch (err) {
       setStatus("importEncStatus", err?.message || "Sai mật khẩu giải mã hoặc tệp dữ liệu đã bị hỏng.", true);
       showToast(err?.message || "Giải mã thất bại");
+    }
+  });
+
+  // Module 5: Quick Cloud Sync 1-click button & Auto Unlock Modal
+  const handleQuickCloudSync = async () => {
+    if (!state.cloudSession) return;
+    if (!state.sessionVaultPass) {
+      state.cloudUnlockModal = { mode: "push", meta: state.cloudVaultMeta, error: "", busy: false };
+      renderApp("modalVaultPassInput");
+      return;
+    }
+    try {
+      showToast("Đang mã hóa AES-256-GCM và lưu lên Cloud...");
+      const res = await pushEncryptedVaultToCloud({
+        session: state.cloudSession,
+        citizens: getScopedCitizens(),
+        marksStore: state.marksStore,
+        reportHeader: state.reportHeader,
+        passphrase: state.sessionVaultPass
+      });
+      state.cloudVaultMeta = {
+        exists: true,
+        scopeKey: res.scopeKey,
+        recordCount: res.recordCount,
+        updatedAt: res.updatedAt,
+        updatedByName: state.user?.name || ""
+      };
+      showToast(`Đã lưu mã hóa ${formatNumber(res.recordCount)} hồ sơ lên Cloud!`);
+    } catch (err) {
+      state.cloudUnlockModal = {
+        mode: "push",
+        meta: state.cloudVaultMeta,
+        error: err?.message || "Lỗi lưu lên Cloud.",
+        busy: false
+      };
+      renderApp("modalVaultPassInput");
+    }
+  };
+
+  document.getElementById("quickCloudSyncBtn")?.addEventListener("click", handleQuickCloudSync);
+  document.getElementById("mobileQuickCloudSyncBtn")?.addEventListener("click", handleQuickCloudSync);
+
+  ["closeCloudUnlockBtn", "skipCloudUnlockBtn"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", () => {
+      state.cloudUnlockModal = null;
+      renderApp();
+    });
+  });
+
+  document.getElementById("cloudUnlockForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const modal = state.cloudUnlockModal;
+    if (!modal || !state.cloudSession) return;
+    const pass = String(new FormData(e.target).get("vaultPass") || "");
+    modal.busy = true;
+    modal.error = "";
+    renderApp();
+
+    try {
+      if (modal.mode === "unlock") {
+        const { payload, scopeKey, updatedAt, updatedByName } = await pullEncryptedVaultFromCloud({
+          session: state.cloudSession,
+          passphrase: pass
+        });
+        const list = Array.isArray(payload?.citizens) ? payload.citizens : [];
+        state.citizens = list.map((c, idx) => ({
+          ...c,
+          id: c.id ?? idx + 1,
+          marks: Array.isArray(c.marks) ? [...c.marks] : []
+        }));
+        if (payload?.marksStore) state.marksStore = payload.marksStore;
+        if (payload?.reportHeader) {
+          state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
+          saveReportHeader(state.reportHeader);
+        }
+        state.sessionVaultPass = pass;
+        state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
+        state.cloudVaultMeta = {
+          exists: true,
+          scopeKey,
+          recordCount: list.length,
+          updatedAt,
+          updatedByName
+        };
+        state.selectedIds.clear();
+        state.drawerTargetId = null;
+        state.page = 1;
+        state.cloudUnlockModal = null;
+        renderApp();
+        showToast(`Đã giải mã & tải ${formatNumber(list.length)} nhân khẩu từ Cloud!`);
+      } else {
+        const res = await pushEncryptedVaultToCloud({
+          session: state.cloudSession,
+          citizens: getScopedCitizens(),
+          marksStore: state.marksStore,
+          reportHeader: state.reportHeader,
+          passphrase: pass
+        });
+        state.sessionVaultPass = pass;
+        state.cloudVaultMeta = {
+          exists: true,
+          scopeKey: res.scopeKey,
+          recordCount: res.recordCount,
+          updatedAt: res.updatedAt,
+          updatedByName: state.user?.name || ""
+        };
+        state.cloudUnlockModal = null;
+        renderApp();
+        showToast(`Đã mã hóa & lưu ${formatNumber(res.recordCount)} hồ sơ lên Cloud!`);
+      }
+    } catch (err) {
+      modal.busy = false;
+      modal.error = err?.message || "Thao tác Cloud thất bại.";
+      renderApp("modalVaultPassInput");
     }
   });
 
