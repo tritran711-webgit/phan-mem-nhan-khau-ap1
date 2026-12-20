@@ -446,7 +446,7 @@ def apply_cloud_payload_to_desktop(manager, payload):
         for mk, bucket in raw_marks.items():
             if not isinstance(bucket, dict):
                 continue
-            target_month = dict(all_marks.get(mk, {})) if isinstance(all_marks.get(mk), dict) else {}
+            target_month = {}
             for web_k, sec_list in bucket.items():
                 if not isinstance(sec_list, list):
                     continue
@@ -456,12 +456,20 @@ def apply_cloud_payload_to_desktop(manager, payload):
                 if nums:
                     target_month[dk] = nums
                     synced_marks_count += 1
-                else:
-                    target_month.pop(dk, None)
             if target_month:
                 all_marks[mk] = target_month
             else:
                 all_marks.pop(mk, None)
+
+    # Thu thập tập khóa có Ô 2 hoặc chi tiết chết trên Cloud
+    cloud_deceased_keys = set()
+    if isinstance(raw_marks, dict):
+        for mk, bucket in raw_marks.items():
+            if isinstance(bucket, dict):
+                for web_k, sec_list in bucket.items():
+                    if isinstance(sec_list, list) and 2 in [int(x) for x in sec_list if str(x).isdigit()]:
+                        mr = _match_record_by_web_key(web_k, by_cccd, by_name_dob, by_desktop_key)
+                        cloud_deceased_keys.add(hfe.member_key(mr) if mr else str(web_k))
 
     raw_fields = marks_store.get("fields")
     if isinstance(raw_fields, dict):
@@ -481,6 +489,8 @@ def apply_cloud_payload_to_desktop(manager, payload):
                     val = str(fv or "").strip()
                     if val:
                         curr_f[fk] = val
+                        if fk in ("ngay_chet", "ghi_chu_chet"):
+                            cloud_deceased_keys.add(dk)
                     else:
                         curr_f.pop(fk, None)
                     col_title = field_key_to_title.get(fk)
@@ -601,6 +611,41 @@ def apply_cloud_payload_to_desktop(manager, payload):
                 c_idx = key_to_col_idx.get(ck)
                 row_changed |= _stage_cell(r_idx, c_idx, str(new_v).strip(), col_values_cur.get(ck, ""), nfmt)
 
+        # Đồng bộ ngược trạng thái xóa chết (nếu Cloud ghi rõ isChet=False & không còn Ô 2 / ngayChet / ghiChuChet)
+        dk_match = hfe.member_key(matched)
+        k_nc_m = manager.find_extra_col_key("Ngày chết")
+        k_gc_m = manager.find_extra_col_key("Ghi chú chết")
+        if (
+            c.get("isChet") is False
+            and dk_match not in cloud_deceased_keys
+            and str(c.get("ngayChet", "") or "").strip() == ""
+            and str(c.get("ghiChuChet", "") or "").strip() == ""
+        ):
+            if k_nc_m and str(col_values_cur.get(k_nc_m, "") or "").strip():
+                row_changed |= _stage_cell(r_idx, key_to_col_idx.get(k_nc_m), "", col_values_cur.get(k_nc_m, ""), "@")
+            if k_gc_m and str(col_values_cur.get(k_gc_m, "") or "").strip():
+                row_changed |= _stage_cell(r_idx, key_to_col_idx.get(k_gc_m), "", col_values_cur.get(k_gc_m, ""), "@")
+            # Xóa Ô 2 khỏi all_marks nếu trước đó còn sót ở JSON
+            for jk in list(all_marks.keys()):
+                if not isinstance(all_marks[jk], dict) or dk_match not in all_marks[jk]:
+                    continue
+                if jk.endswith("_fields") and isinstance(all_marks[jk][dk_match], dict):
+                    all_marks[jk][dk_match].pop("ngay_chet", None)
+                    all_marks[jk][dk_match].pop("ghi_chu_chet", None)
+                    if not all_marks[jk][dk_match]:
+                        all_marks[jk].pop(dk_match, None)
+                elif not jk.endswith("_fields") and isinstance(all_marks[jk][dk_match], list) and 2 in all_marks[jk][dk_match]:
+                    nl = [x for x in all_marks[jk][dk_match] if x != 2]
+                    if nl:
+                        all_marks[jk][dk_match] = nl
+                    else:
+                        all_marks[jk].pop(dk_match, None)
+        else:
+            if c.get("ngayChet") and k_nc_m:
+                row_changed |= _stage_cell(r_idx, key_to_col_idx.get(k_nc_m), str(c.get("ngayChet")).strip(), col_values_cur.get(k_nc_m, ""), "@")
+            if c.get("ghiChuChet") and k_gc_m:
+                row_changed |= _stage_cell(r_idx, key_to_col_idx.get(k_gc_m), str(c.get("ghiChuChet")).strip(), col_values_cur.get(k_gc_m, ""), "@")
+
         # Các cột phụ khác từ c.colValues (giữ nguyên cột không rỗng bên Cloud)
         std_limit = 14 if has_qh else 12
         cloud_cv = c.get("colValues")
@@ -626,6 +671,11 @@ def apply_cloud_payload_to_desktop(manager, payload):
             c_idx = key_to_col_idx.get(ck) if ck else None
             if c_idx:
                 _stage_cell(r_idx, c_idx, val_s, cur_cv.get(ck, ""), "@")
+
+    # Ghi lại JSON sau khi đồng bộ (bao gồm cả trường hợp xóa Ô 2 khi Cloud đánh dấu isChet=False)
+    with open(marks_path, "w", encoding="utf-8") as f:
+        json.dump(all_marks, f, ensure_ascii=False, indent=1)
+    _clear_marks_cache()
 
     # 4. Ghi workbook 1 lần cho tất cả ô thay đổi
     if cell_updates:
@@ -705,9 +755,12 @@ def export_desktop_to_cloud_payload(manager, existing_cloud_payload=None):
     key_honnhan = manager.find_col_key("hôn nhân", "hon nhan")
     key_ctv = getattr(manager, "ctv_yt_col_key", None) or manager.find_col_key("ctv_yt", "ctv yt", "cộng tác viên")
     key_ma_ho = getattr(manager, "ma_ho_col_key", None)
+    key_ngay_chet = manager.find_extra_col_key("Ngày chết")
+    key_ghi_chu_chet = manager.find_extra_col_key("Ghi chú chết")
 
     citizens = []
     desktop_key_to_web_key = {}
+    excel_deceased_seed = []  # (web_key, ngay_chet, ghi_chu_chet)
 
     for idx, rec in enumerate(manager.records, start=1):
         cv = rec.get("col_values", {}) or {}
@@ -716,6 +769,10 @@ def export_desktop_to_cloud_payload(manager, existing_cloud_payload=None):
         ngay_cap_str = str(rec.get("ngay_cap_str", "") or format_date_display(rec.get("ngay_cap"))).strip()
         tdvh = str(clean_cv.get(key_tdvh, "") if key_tdvh else "").strip() or calculate_tdvh(rec.get("ngay_sinh"), ngay_sinh_str)
         loai_cu_tru = str(rec.get("ghi_chu", "") or "").strip()
+        ngay_chet = str(clean_cv.get(key_ngay_chet, "") if key_ngay_chet else "").strip()
+        ghi_chu_chet = str(clean_cv.get(key_ghi_chu_chet, "") if key_ghi_chu_chet else "").strip()
+        is_chet_flag = bool(rec.get("is_chet") or ngay_chet or ghi_chu_chet)
+        wkey = _web_member_key_from_desktop(rec)
 
         citizens.append({
             "id": idx,
@@ -742,11 +799,15 @@ def export_desktop_to_cloud_payload(manager, existing_cloud_payload=None):
             "danToc": str(clean_cv.get(key_dantoc, "") if key_dantoc else "").strip(),
             "tdvh": tdvh,
             "tinhTrangHonNhan": str(clean_cv.get(key_honnhan, "") if key_honnhan else "").strip(),
-            "isChet": bool(rec.get("is_chet")),
+            "ngayChet": ngay_chet,
+            "ghiChuChet": ghi_chu_chet,
+            "isChet": is_chet_flag,
             "marks": [],
             "colValues": clean_cv,
         })
-        desktop_key_to_web_key[hfe.member_key(rec)] = _web_member_key_from_desktop(rec)
+        desktop_key_to_web_key[hfe.member_key(rec)] = wkey
+        if ngay_chet or ghi_chu_chet:
+            excel_deceased_seed.append((wkey, ngay_chet, ghi_chu_chet))
 
     # Chuyển _phieu_thu_tin.json -> marksStore
     marks_store = {"marks": {}, "fields": {}}
@@ -788,6 +849,35 @@ def export_desktop_to_cloud_payload(manager, existing_cloud_payload=None):
                     fbucket[wk] = clean_f
             if fbucket:
                 marks_store["fields"][mk] = fbucket
+
+    # Bổ sung Ô 2 tự động vào marksStore nếu có Ngày chết / Ghi chú chết trong Excel nhưng chưa có trong JSON
+    for wkey, nc_val, gc_val in excel_deceased_seed:
+        already_marked = any(
+            2 in (bucket.get(wkey) or [])
+            for bucket in marks_store["marks"].values()
+            if isinstance(bucket, dict)
+        )
+        if not already_marked:
+            parsed_ym = hfe._parse_month_year(nc_val)
+            if parsed_ym:
+                yy, mm = parsed_ym
+            else:
+                today_d = datetime.date.today()
+                yy, mm = today_d.year, today_d.month
+            mk = f"{yy:04d}-{mm:02d}"
+            mb = marks_store["marks"].setdefault(mk, {})
+            cur_list = list(mb.get(wkey, []))
+            if 2 not in cur_list:
+                cur_list.append(2)
+                mb[wkey] = sorted(cur_list)
+            fb = marks_store["fields"].setdefault(mk, {})
+            cur_f = dict(fb.get(wkey, {}))
+            if nc_val and not cur_f.get("ngay_chet"):
+                cur_f["ngay_chet"] = nc_val
+            if gc_val and not cur_f.get("ghi_chu_chet"):
+                cur_f["ghi_chu_chet"] = gc_val
+            if cur_f:
+                fb[wkey] = cur_f
 
     payload = {
         "version": 1,

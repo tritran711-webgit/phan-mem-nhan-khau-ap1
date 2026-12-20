@@ -29,6 +29,7 @@ import {
   getMemberMarks,
   isMale18Plus,
   loadReportHeader,
+  memberKey,
   normalizeMarksStore,
   prepareFormData,
   prepareReportData,
@@ -184,6 +185,55 @@ function getSessionVaultPass() {
 
 let __filterTimer = null;
 let __autoSyncQueue = Promise.resolve();
+
+function hasDeceasedTextInNotes(c) {
+  const note = `${c?.ghiChuKhac ?? ""} ${c?.ghiChuExtra ?? ""} ${c?.loaiCuTru ?? c?.ghiChu ?? ""} ${c?.colL ?? ""} ${c?.quanHe ?? ""}`.toLowerCase();
+  return (
+    note.includes("chết") ||
+    note.includes("chet") ||
+    note.includes("tử vong") ||
+    note.includes("tu vong")
+  );
+}
+
+function syncDeceasedFlagsFromMarksStore() {
+  const marksMap = state.marksStore?.marks || {};
+  const fieldsMap = state.marksStore?.fields || {};
+  const markedKeys = new Set();
+  const fieldInfo = new Map();
+
+  for (const bucket of Object.values(marksMap)) {
+    if (!bucket || typeof bucket !== "object") continue;
+    for (const [mk, arr] of Object.entries(bucket)) {
+      if (Array.isArray(arr) && arr.includes(2)) markedKeys.add(mk);
+    }
+  }
+  const sortedMonths = Object.keys(fieldsMap).sort();
+  for (const mkMonth of sortedMonths) {
+    const bucket = fieldsMap[mkMonth];
+    if (!bucket || typeof bucket !== "object") continue;
+    for (const [mk, fobj] of Object.entries(bucket)) {
+      if (!fobj || typeof fobj !== "object") continue;
+      const nc = String(fobj.ngay_chet || "").trim();
+      const gc = String(fobj.ghi_chu_chet || "").trim();
+      if (nc || gc) {
+        const prev = fieldInfo.get(mk) || { nc: "", gc: "" };
+        fieldInfo.set(mk, { nc: nc || prev.nc, gc: gc || prev.gc });
+      }
+    }
+  }
+
+  for (const c of state.citizens) {
+    const key = memberKey(c);
+    const fi = fieldInfo.get(key);
+    const hasMark2 = markedKeys.has(key);
+    const ncVal = String(c.ngayChet || "").trim() || fi?.nc || "";
+    const gcVal = String(c.ghiChuChet || "").trim() || fi?.gc || "";
+    if (fi?.nc && !c.ngayChet) c.ngayChet = fi.nc;
+    if (fi?.gc && !c.ghiChuChet) c.ghiChuChet = fi.gc;
+    c.isChet = Boolean(hasDeceasedTextInNotes(c) || hasMark2 || ncVal || gcVal);
+  }
+}
 
 function getCloudSyncLabelHtml() {
   if (!state.cloudSession) return "";
@@ -2614,6 +2664,7 @@ function bindAppEvents() {
       const buf = await file.arrayBuffer();
       const parsed = parsePopulationExcel(buf, file.name);
       state.citizens = parsed.citizens;
+      syncDeceasedFlagsFromMarksStore();
       state.excelMeta = {
         fileName: parsed.fileName,
         sheetName: parsed.sheetName,
@@ -2882,6 +2933,36 @@ function bindAppEvents() {
     const yy = state.reportDate.year;
     if (member) {
       setMemberMark(state.marksStore, member, ed.secNum, false, state.reportDate.month, state.reportDate.year);
+      if (ed.secNum === 2) {
+        const mk = `${String(yy).padStart(4, "0")}-${mm}`;
+        const mkey = memberKey(member);
+        if (state.marksStore?.fields?.[mk]?.[mkey]) {
+          delete state.marksStore.fields[mk][mkey].ngay_chet;
+          delete state.marksStore.fields[mk][mkey].ghi_chu_chet;
+          if (!Object.keys(state.marksStore.fields[mk][mkey]).length) {
+            delete state.marksStore.fields[mk][mkey];
+          }
+        }
+        // Kiểm tra còn tháng nào khác đánh dấu Ô 2 / ngay_chet / ghi_chu_chet không
+        const stillHasO2 = Object.values(state.marksStore?.marks || {}).some(
+          (b) => Array.isArray(b?.[mkey]) && b[mkey].includes(2)
+        ) || Object.values(state.marksStore?.fields || {}).some(
+          (b) => Boolean(String(b?.[mkey]?.ngay_chet || "").trim() || String(b?.[mkey]?.ghi_chu_chet || "").trim())
+        );
+        if (!stillHasO2) {
+          member.ngayChet = "";
+          member.ghiChuChet = "";
+          if (state.excelMeta?.columnDefs && member.colValues) {
+            for (const cd of state.excelMeta.columnDefs) {
+              const tLow = String(cd.title || "").normalize("NFC").trim().toLowerCase();
+              if (tLow === "ngày chết" || tLow === "ghi chú chết") {
+                member.colValues[cd.key] = "";
+              }
+            }
+          }
+        }
+        syncDeceasedFlagsFromMarksStore();
+      }
       showToast(`Đã bỏ tích ${secLabel} cho ${member.hoTen}`);
     }
     state.drawerEditSection = null;
@@ -2908,6 +2989,12 @@ function bindAppEvents() {
     }
     saveMemberSectionFields(state.marksStore, member, fieldsObj, state.reportDate.month, state.reportDate.year, state.excelMeta);
     setMemberMark(state.marksStore, member, secNum, true, state.reportDate.month, state.reportDate.year);
+    if (secNum === 2) {
+      member.ngayChet = fieldsObj.ngay_chet || "";
+      member.ghiChuChet = fieldsObj.ghi_chu_chet || "";
+      member.isChet = true;
+      syncDeceasedFlagsFromMarksStore();
+    }
     const mm = String(state.reportDate.month).padStart(2, "0");
     const yy = state.reportDate.year;
     state.drawerEditSection = null;
@@ -3428,6 +3515,7 @@ function bindAppEvents() {
       state.citizens.unshift(newRec);
       citizenToast = "Đã thêm nhân khẩu mới!";
     }
+    syncDeceasedFlagsFromMarksStore();
     state.citizenModal = null;
     renderApp();
     triggerAutoCloudSync(`✔ ${citizenToast.replace(/!$/, "")} & đồng bộ lên Cloud!`, citizenToast);
@@ -3621,6 +3709,7 @@ function bindAppEvents() {
       if (decrypted?.marksStore && typeof decrypted.marksStore === "object") {
         state.marksStore = normalizeMarksStore(decrypted.marksStore);
       }
+      syncDeceasedFlagsFromMarksStore();
       if (decrypted?.reportHeader && typeof decrypted.reportHeader === "object") {
         state.reportHeader = { ...state.reportHeader, ...decrypted.reportHeader };
         saveReportHeader(state.reportHeader);
@@ -3726,6 +3815,7 @@ function bindAppEvents() {
           marks: Array.isArray(c.marks) ? [...c.marks] : []
         }));
         if (payload?.marksStore) state.marksStore = normalizeMarksStore(payload.marksStore);
+        syncDeceasedFlagsFromMarksStore();
         if (payload?.reportHeader) {
           state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
           saveReportHeader(state.reportHeader);
@@ -3833,6 +3923,7 @@ function bindAppEvents() {
         marks: Array.isArray(c.marks) ? [...c.marks] : []
       }));
       if (payload?.marksStore) state.marksStore = normalizeMarksStore(payload.marksStore);
+      syncDeceasedFlagsFromMarksStore();
       if (payload?.reportHeader) {
         state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
         saveReportHeader(state.reportHeader);
@@ -4000,6 +4091,7 @@ async function bootstrapApp() {
             marks: Array.isArray(c.marks) ? [...c.marks] : []
           }));
           if (payload?.marksStore) state.marksStore = normalizeMarksStore(payload.marksStore);
+          syncDeceasedFlagsFromMarksStore();
           if (payload?.reportHeader) {
             state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
             saveReportHeader(state.reportHeader);

@@ -828,6 +828,14 @@ class HouseholdDialog(tk.Toplevel):
         self._sec_fields_dirty = False
         self.lbl_sec_status.config(text="✔ Đã lưu vào phiếu & file gốc!", foreground="#15803D")
 
+        if hasattr(self.manager, "refresh_member_deceased_flag"):
+            self.manager.refresh_member_deceased_flag(rec)
+            iid = str(rec["row_idx"])
+            if self.tree.exists(iid):
+                self.tree.item(iid, tags=("tag_chet",) if rec.get("is_chet") else ())
+        if self.on_update_callback:
+            self.on_update_callback()
+
         # Update tab button checkmarks/colors in-place (< 0.1ms)
         saved_mf = fields_dict
         for tab_id, (btn_tab, tab_label) in getattr(self, "_tab_btn_widgets", {}).items():
@@ -1001,16 +1009,29 @@ class HouseholdDialog(tk.Toplevel):
         mm, yy = self._get_mark_month()
         try:
             save_member_marks(self.manager.excel_path, mm, yy, member_key(rec), marks)
+            if sec == 2 and not just_ticked:
+                from household_form_export import load_member_section_fields, save_member_section_fields
+                mkey_2 = member_key(rec)
+                f_cur = dict(load_member_section_fields(self.manager.excel_path, mm, yy).get(mkey_2, {}))
+                if "ngay_chet" in f_cur or "ghi_chu_chet" in f_cur:
+                    f_cur.pop("ngay_chet", None)
+                    f_cur.pop("ghi_chu_chet", None)
+                    save_member_section_fields(self.manager.excel_path, mm, yy, mkey_2, f_cur)
         except Exception as e:
             messagebox.showerror("Lỗi", f"Không thể lưu đánh dấu: {e}", parent=self)
             return "break"
         self._marks_cache[member_key(rec)] = marks
+        if hasattr(self.manager, "refresh_member_deceased_flag"):
+            self.manager.refresh_member_deceased_flag(rec)
         self.selected_member = rec
         iid = str(rec["row_idx"])
         if self.tree.exists(iid):
             self.tree.set(iid, "ho_ten", self._name_cell_text(rec))
+            self.tree.item(iid, tags=("tag_chet",) if rec.get("is_chet") else ())
             self.tree.selection_set(iid)
         self._refresh_section_fields_panel(rec, focus_sec=(sec if just_ticked else None))
+        if sec == 2 and self.on_update_callback:
+            self.on_update_callback()
         self.after_idle(self._update_sec1_green_badges)
         return "break"
 

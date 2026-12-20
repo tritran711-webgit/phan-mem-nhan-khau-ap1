@@ -94,6 +94,11 @@ class MainWindow(tk.Tk):
         self._cloud_session = None
         self._cloud_vault_pass = ""
         self._cloud_email = load_config().get("last_cloud_email", "")
+        self._auto_cloud_push_enabled = True
+        self._suppress_auto_cloud_push = False
+        self._auto_push_running = False
+        self._auto_push_pending = False
+        self._last_cloud_extras = {}
 
         self._setup_style()
         self._build_ui()
@@ -401,17 +406,17 @@ class MainWindow(tk.Tk):
         btn_select_file = ttk.Button(top_frame, text="📁 CHỌN FILE EXCEL", command=self._on_select_file, style="File.TButton")
         btn_select_file.pack(side=tk.LEFT, padx=(0, 10))
 
+        btn_refresh = ttk.Button(top_frame, text="🔄 LÀM MỚI", command=self._on_refresh, style="Refresh.TButton")
+        btn_refresh.pack(side=tk.RIGHT, padx=(4, 0))
+
+        self.btn_cloud_sync = ttk.Button(top_frame, text="☁️ ĐỒNG BỘ CLOUD", command=self._on_open_cloud_sync, style="Cloud.TButton")
+        self.btn_cloud_sync.pack(side=tk.RIGHT, padx=4)
+
         lbl_file_title = ttk.Label(top_frame, text="File đang sử dụng:", font=("Segoe UI", 10, "bold"))
         lbl_file_title.pack(side=tk.LEFT, padx=(0, 5))
 
         self.lbl_file_path = ttk.Label(top_frame, text="Chưa chọn file Excel", font=("Segoe UI", 10), foreground="#666666")
-        self.lbl_file_path.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        btn_refresh = ttk.Button(top_frame, text="🔄 LÀM MỚI", command=self._on_refresh, style="Refresh.TButton")
-        btn_refresh.pack(side=tk.RIGHT, padx=5)
-
-        btn_cloud_sync = ttk.Button(top_frame, text="☁️ ĐỒNG BỘ CLOUD", command=self._on_open_cloud_sync, style="Cloud.TButton")
-        btn_cloud_sync.pack(side=tk.RIGHT, padx=5)
+        self.lbl_file_path.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
 
         # Statistics Bar: 13 Metrics matching user reference image exactly
         stats_outer = ttk.Frame(self, padding=(12, 2, 12, 6))
@@ -1041,6 +1046,68 @@ class MainWindow(tk.Tk):
         self._refresh_ctv_filter_options(keep_selection=True)
         self._update_overall_stats()
         self._apply_filters()
+        if not getattr(self, "_suppress_auto_cloud_push", False):
+            self._trigger_auto_cloud_push()
+
+    def _trigger_auto_cloud_push(self):
+        """Silently push Desktop changes to Cloud when a Cloud session is active in this window."""
+        if not getattr(self, "_auto_cloud_push_enabled", True):
+            return
+        if not getattr(self, "_cloud_session", None) or not getattr(self, "_cloud_vault_pass", ""):
+            return
+        if not self.manager or not self.manager.excel_path:
+            return
+        if getattr(self, "_auto_push_running", False):
+            self._auto_push_pending = True
+            return
+
+        import threading
+        import cloud_sync_desktop as csd
+
+        self._auto_push_running = True
+        self._auto_push_pending = False
+        session = self._cloud_session
+        vault_pass = self._cloud_vault_pass
+        try:
+            self.btn_cloud_sync.config(text="☁️ Đang đồng bộ...")
+        except Exception:
+            pass
+
+        def worker():
+            try:
+                self.manager.flush_pending_writes()
+                existing_extras = dict(getattr(self, "_last_cloud_extras", {}) or {})
+                try:
+                    existing_res = csd.pull_encrypted_vault(session, vault_pass)
+                    ep = existing_res.get("payload") or {}
+                    if isinstance(ep.get("meetings"), list):
+                        existing_extras["meetings"] = ep["meetings"]
+                    if isinstance(ep.get("reportHeader"), dict):
+                        existing_extras["reportHeader"] = ep["reportHeader"]
+                    self._last_cloud_extras = existing_extras
+                except Exception:
+                    pass
+                payload = csd.export_desktop_to_cloud_payload(self.manager, existing_cloud_payload=existing_extras)
+                csd.push_encrypted_vault(session, vault_pass, payload)
+                self.after(0, lambda: self._finish_auto_cloud_push(True))
+            except Exception as exc:
+                self.after(0, lambda m=str(exc): self._finish_auto_cloud_push(False, m))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_auto_cloud_push(self, ok, err_msg=""):
+        self._auto_push_running = False
+        try:
+            if ok:
+                self.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD ✔")
+            else:
+                self.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD !")
+                print(f"Auto cloud push warning: {err_msg}")
+        except Exception:
+            pass
+        if getattr(self, "_auto_push_pending", False):
+            self._auto_push_pending = False
+            self._trigger_auto_cloud_push()
 
     def _on_custom_age_key(self, event=None):
         """Update dropdown indicator when user manually types custom age bounds."""
@@ -2171,7 +2238,7 @@ class CloudSyncDialog(tk.Toplevel):
         self._busy = False
 
         self.title("☁️ ĐỒNG BỘ CLOUD (ĐIỆN THOẠI ⇄ MÁY TÍNH)")
-        self.geometry("560x470")
+        self.geometry("560x505")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -2243,6 +2310,22 @@ class CloudSyncDialog(tk.Toplevel):
         ent_vp.grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=4)
 
         cred_box.columnconfigure(1, weight=1)
+
+        # Auto-push toggle
+        self.var_auto_push = tk.BooleanVar(value=bool(getattr(self.parent, "_auto_cloud_push_enabled", True)))
+        chk_auto = tk.Checkbutton(
+            body,
+            text="Tự động đẩy lên Cloud mỗi khi lưu trên máy tính (sau khi đã đăng nhập Cloud)",
+            variable=self.var_auto_push,
+            command=lambda: setattr(self.parent, "_auto_cloud_push_enabled", bool(self.var_auto_push.get())),
+            font=("Segoe UI", 9, "bold"),
+            bg="#F8FAFC",
+            fg="#0F172A",
+            activebackground="#F8FAFC",
+            selectcolor="#FFFFFF",
+            anchor="w",
+        )
+        chk_auto.pack(fill=tk.X, pady=(0, 6))
 
         # Status & Check button
         meta_row = tk.Frame(body, bg="#F8FAFC")
@@ -2413,8 +2496,24 @@ class CloudSyncDialog(tk.Toplevel):
         threading.Thread(target=worker, daemon=True).start()
 
     def _finish_pull(self, res, stats):
-        if callable(self.on_synced_callback):
-            self.on_synced_callback()
+        ep = res.get("payload") or {}
+        extras = {}
+        if isinstance(ep.get("meetings"), list):
+            extras["meetings"] = ep["meetings"]
+        if isinstance(ep.get("reportHeader"), dict):
+            extras["reportHeader"] = ep["reportHeader"]
+        self.parent._last_cloud_extras = extras
+
+        self.parent._suppress_auto_cloud_push = True
+        try:
+            if callable(self.on_synced_callback):
+                self.on_synced_callback()
+        finally:
+            self.parent._suppress_auto_cloud_push = False
+        try:
+            self.parent.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD ✔")
+        except Exception:
+            pass
         msg = (
             f"Đã tải cập nhật từ Cloud ({res.get('scope_key', '')}) thành công!\n\n"
             f"• Nhân khẩu cập nhật: {stats['updated_citizens']}\n"

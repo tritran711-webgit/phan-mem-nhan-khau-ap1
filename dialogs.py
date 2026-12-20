@@ -638,9 +638,76 @@ class CitizenDialog(tk.Toplevel):
         try:
             if self.record:
                 self.manager.update_record(self.record["row_idx"], data_dict)
-                messagebox.showinfo("Thành công", "Đã cập nhật thông tin nhân khẩu vào file Excel gốc!", parent=self)
+                target_rec = next((r for r in self.manager.records if r["row_idx"] == self.record["row_idx"]), self.record)
             else:
                 self.manager.add_record(data_dict)
+                target_rec = next((r for r in self.manager.records if str(r.get("cccd", "")).strip() == cccd), None)
+
+            # Đồng bộ Ô 2 (Chết) sang _phieu_thu_tin.json và cờ is_chet khi nhập Ngày chết / Ghi chú chết
+            if target_rec is not None:
+                try:
+                    import datetime as _dt
+                    import household_form_export as hfe
+                    k_nc = self.manager.find_extra_col_key("Ngày chết")
+                    k_gc = self.manager.find_extra_col_key("Ghi chú chết")
+                    val_nc = str(dynamic_cols.get(k_nc, "") if k_nc else "").strip()
+                    val_gc = str(dynamic_cols.get(k_gc, "") if k_gc else "").strip()
+                    mkey = hfe.member_key(target_rec)
+                    if val_nc or val_gc:
+                        parsed_ym = hfe._parse_month_year(val_nc)
+                        if parsed_ym:
+                            yy, mm = parsed_ym
+                        else:
+                            today_d = _dt.date.today()
+                            mm, yy = today_d.month, today_d.year
+                        cur_marks = set(hfe.load_marks(self.manager.excel_path, mm, yy).get(mkey, set()))
+                        cur_marks.add(2)
+                        hfe.save_member_marks(self.manager.excel_path, mm, yy, mkey, cur_marks)
+                        hfe.save_member_section_fields(
+                            self.manager.excel_path, mm, yy, mkey,
+                            {"ngay_chet": val_nc, "ghi_chu_chet": val_gc}
+                        )
+                    else:
+                        # Nếu cả 2 cột đều rỗng, xóa chi tiết Ô 2 ở các tháng không còn giá trị nếu vừa xóa sạch
+                        all_json = hfe._load_all_marks(self.manager.excel_path)
+                        if isinstance(all_json, dict) and (k_nc or k_gc):
+                            had_prev_nc = bool(str((self.record or {}).get("col_values", {}).get(k_nc, "")).strip()) if k_nc else False
+                            had_prev_gc = bool(str((self.record or {}).get("col_values", {}).get(k_gc, "")).strip()) if k_gc else False
+                            if had_prev_nc or had_prev_gc:
+                                changed_json = False
+                                for jk in list(all_json.keys()):
+                                    if jk.endswith("_fields") and isinstance(all_json[jk], dict) and mkey in all_json[jk]:
+                                        mf = all_json[jk][mkey]
+                                        if isinstance(mf, dict) and ("ngay_chet" in mf or "ghi_chu_chet" in mf):
+                                            mf.pop("ngay_chet", None)
+                                            mf.pop("ghi_chu_chet", None)
+                                            if not mf:
+                                                all_json[jk].pop(mkey, None)
+                                            changed_json = True
+                                    elif not jk.endswith("_fields") and isinstance(all_json[jk], dict) and mkey in all_json[jk]:
+                                        if isinstance(all_json[jk][mkey], list) and 2 in all_json[jk][mkey]:
+                                            new_list = [x for x in all_json[jk][mkey] if x != 2]
+                                            if new_list:
+                                                all_json[jk][mkey] = new_list
+                                            else:
+                                                all_json[jk].pop(mkey, None)
+                                            changed_json = True
+                                if changed_json:
+                                    import json as _json
+                                    mp = hfe.marks_file_path(self.manager.excel_path)
+                                    with open(mp, "w", encoding="utf-8") as _f:
+                                        _json.dump(all_json, _f, ensure_ascii=False, indent=1)
+                                    hfe._MARKS_JSON_CACHE["path"] = None
+                                    hfe._MARKS_JSON_CACHE["mtime"] = None
+                                    hfe._MARKS_JSON_CACHE["data"] = None
+                    if hasattr(self.manager, "refresh_member_deceased_flag"):
+                        self.manager.refresh_member_deceased_flag(target_rec)
+                except Exception as _sync_e:
+                    print(f"Deceased Ô 2 sync warning: {_sync_e}")
+
+            if self.record:
+                messagebox.showinfo("Thành công", "Đã cập nhật thông tin nhân khẩu vào file Excel gốc!", parent=self)
+            else:
                 messagebox.showinfo("Thành công", "Đã thêm nhân khẩu mới vào file Excel gốc!", parent=self)
 
             if self.on_success_callback:

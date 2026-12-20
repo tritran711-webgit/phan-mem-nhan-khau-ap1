@@ -4,7 +4,7 @@
  * - Chỉ lưu đệm (cache) khung giao diện tĩnh (HTML, CSS, JS, Logo) để mở App nhanh.
  * - TUYỆT ĐỐI KHÔNG lưu đệm bất kỳ dữ liệu API / danh sách nhân khẩu / CCCD nào.
  */
-const SHELL_CACHE = "nk-ap1-shell-v10";
+const SHELL_CACHE = "nk-ap1-shell-v11";
 const STATIC_SHELL_ASSETS = [
   "./",
   "./index.html",

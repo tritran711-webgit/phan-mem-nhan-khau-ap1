@@ -254,6 +254,9 @@ class ExcelPopulationManager:
 
             self.records = []
             auto_fix_writes = {}
+            deceased_keys = self._get_deceased_mark_keys()
+            ngay_chet_key = self.find_extra_col_key("Ngày chết")
+            ghi_chu_chet_key = self.find_extra_col_key("Ghi chú chết")
 
             for r, raw_row in enumerate(all_rows_iter, start=self.data_start_row):
                 if not raw_row:
@@ -298,9 +301,6 @@ class ExcelPopulationManager:
                     col_l = str(row_vals[11]).strip() if len(row_vals) > 11 and row_vals[11] is not None else ""
                     ghi_chu_extra = ""
 
-                all_notes = f"{ghi_chu_khac} {ghi_chu_extra} {ghi_chu} {col_l} {quan_he}".lower()
-                is_chet = "chết" in all_notes or "tử vong" in all_notes
-
                 col_values = {}
                 for c_idx, v in enumerate(row_vals, 1):
                     key = f"col_{c_idx}"
@@ -320,6 +320,13 @@ class ExcelPopulationManager:
                 ctv_yt = ""
                 if self.ctv_yt_col_key and self.ctv_yt_col_key in col_values:
                     ctv_yt = col_values[self.ctv_yt_col_key].strip()
+
+                mkey_tmp = cccd if cccd else f"{ho_ten}|{format_date_display(ns)}|{ma_ho}"
+                is_chet = self._compute_is_chet(
+                    ghi_chu_khac, ghi_chu_extra, ghi_chu, col_l, quan_he,
+                    col_values, mkey=mkey_tmp, deceased_keys=deceased_keys,
+                    ngay_chet_key=ngay_chet_key, ghi_chu_chet_key=ghi_chu_chet_key
+                )
 
                 if self.tdvh_col_key and self.tdvh_col_idx:
                     cur_tdvh = col_values.get(self.tdvh_col_key, "").strip()
@@ -365,6 +372,74 @@ class ExcelPopulationManager:
             except Exception:
                 pass
         return self.records
+
+    def _get_deceased_mark_keys(self):
+        """Return set of member_keys that have Ô 2 ticked or ngay_chet/ghi_chu_chet saved in _phieu_thu_tin.json."""
+        keys = set()
+        if not self.excel_path:
+            return keys
+        try:
+            import household_form_export as hfe
+            all_data = hfe._load_all_marks(self.excel_path)
+            if not isinstance(all_data, dict):
+                return keys
+            for k, bucket in all_data.items():
+                if not isinstance(bucket, dict):
+                    continue
+                if k.endswith("_fields"):
+                    for mk, fobj in bucket.items():
+                        if isinstance(fobj, dict) and (
+                            str(fobj.get("ngay_chet", "") or "").strip()
+                            or str(fobj.get("ghi_chu_chet", "") or "").strip()
+                        ):
+                            keys.add(mk)
+                else:
+                    for mk, sec_list in bucket.items():
+                        if isinstance(sec_list, (list, set, tuple)) and 2 in [int(x) for x in sec_list if str(x).isdigit()]:
+                            keys.add(mk)
+        except Exception:
+            pass
+        return keys
+
+    def _compute_is_chet(
+        self, ghi_chu_khac, ghi_chu_extra, ghi_chu, col_l, quan_he,
+        col_values=None, mkey=None, deceased_keys=None,
+        ngay_chet_key=None, ghi_chu_chet_key=None
+    ):
+        """Detect deceased citizen from notes, extra columns ('Ngày chết'/'Ghi chú chết'), or Ô 2 marks."""
+        all_notes = f"{ghi_chu_khac} {ghi_chu_extra} {ghi_chu} {col_l} {quan_he}".lower()
+        if "chết" in all_notes or "tử vong" in all_notes:
+            return True
+        if isinstance(col_values, dict):
+            nc_k = ngay_chet_key if ngay_chet_key is not None else self.find_extra_col_key("Ngày chết")
+            gc_k = ghi_chu_chet_key if ghi_chu_chet_key is not None else self.find_extra_col_key("Ghi chú chết")
+            if nc_k and str(col_values.get(nc_k, "") or "").strip():
+                return True
+            if gc_k and str(col_values.get(gc_k, "") or "").strip():
+                return True
+        if mkey:
+            dkeys = deceased_keys if deceased_keys is not None else self._get_deceased_mark_keys()
+            if mkey in dkeys:
+                return True
+        return False
+
+    def refresh_member_deceased_flag(self, rec):
+        """Recompute and update rec['is_chet'] immediately in memory."""
+        if not rec:
+            return False
+        cccd = str(rec.get("cccd", "") or "").strip()
+        mkey = cccd if cccd else f"{str(rec.get('ho_ten', '')).strip().upper()}|{rec.get('ngay_sinh_str', '')}|{rec.get('ma_ho', '')}"
+        val = self._compute_is_chet(
+            rec.get("ghi_chu_khac", ""),
+            rec.get("ghi_chu_extra", ""),
+            rec.get("ghi_chu", ""),
+            rec.get("col_l", ""),
+            rec.get("quan_he", ""),
+            rec.get("col_values", {}),
+            mkey=mkey,
+        )
+        rec["is_chet"] = val
+        return val
 
     def find_col_key(self, *keywords):
         """Return the col key whose header title contains any of the given keywords (case-insensitive)."""
@@ -515,6 +590,7 @@ class ExcelPopulationManager:
                 col_values[key] = val_str
             if changed_cells:
                 rec.pop("_search_blob", None)
+            self.refresh_member_deceased_flag(rec)
         else:
             for c_idx, (_, val_str) in col_map.items():
                 changed_cells[(row_idx, c_idx)] = (val_str, "@")
@@ -936,14 +1012,17 @@ class ExcelPopulationManager:
                     changed_cells[(row_idx, c)] = (excel_val, num_fmt)
                 col_values[key] = new_str
 
-            all_notes = f"{ghi_chu_khac} {ghi_chu_extra} {ghi_chu} {col_l} {quan_he}".lower()
-            is_chet = "chết" in all_notes or "tử vong" in all_notes
             ma_ho = ""
             if getattr(self, "ma_ho_col_key", None) and self.ma_ho_col_key in col_values:
                 ma_ho = col_values[self.ma_ho_col_key].strip()
             ctv_yt = ""
             if getattr(self, "ctv_yt_col_key", None) and self.ctv_yt_col_key in col_values:
                 ctv_yt = col_values[self.ctv_yt_col_key].strip()
+            mkey_upd = cccd if cccd else f"{ho_ten_up}|{format_date_display(ns_val)}|{ma_ho}"
+            is_chet = self._compute_is_chet(
+                ghi_chu_khac, ghi_chu_extra, ghi_chu, col_l, quan_he,
+                col_values, mkey=mkey_upd
+            )
 
             rec["ho_ten"] = ho_ten_up
             rec["quan_he"] = quan_he

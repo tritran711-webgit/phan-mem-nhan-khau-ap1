@@ -33,9 +33,18 @@ export function isNhaTro(rec) {
 }
 
 export function isChet(rec) {
-  if (rec?.isChet) return true;
-  const note = `${rec?.ghiChuKhac ?? ""} ${rec?.ghiChuExtra ?? ""} ${getGhiChu(rec)}`.toLowerCase();
-  return note.includes("chết") || note.includes("chet");
+  if (!rec) return false;
+  if (rec.isChet) return true;
+  if (String(rec.ngayChet ?? "").trim() !== "" || String(rec.ghiChuChet ?? "").trim() !== "") {
+    return true;
+  }
+  const note = `${rec.ghiChuKhac ?? ""} ${rec.ghiChuExtra ?? ""} ${getGhiChu(rec)} ${rec.colL ?? ""} ${rec.quanHe ?? ""}`.toLowerCase();
+  return (
+    note.includes("chết") ||
+    note.includes("chet") ||
+    note.includes("tử vong") ||
+    note.includes("tu vong")
+  );
 }
 
 export function isChuHo(rec) {

@@ -170,6 +170,8 @@ export function parsePopulationExcel(arrayBuffer, fileName = "NhanKhau.xlsx") {
   let bhytColKey = null;
   let danTocColKey = null;
   let honNhanColKey = null;
+  let ngayChetColKey = null;
+  let ghiChuChetColKey = null;
 
   for (let c = 1; c <= maxC; c++) {
     const val = headerTuple[c - 1];
@@ -192,6 +194,10 @@ export function parsePopulationExcel(arrayBuffer, fileName = "NhanKhau.xlsx") {
       danTocColKey = key;
     } else if (!honNhanColKey && (tLow.includes("hôn nhân") || tLow.includes("hon nhan"))) {
       honNhanColKey = key;
+    } else if (!ngayChetColKey && (tLow === "ngày chết" || tLow === "ngay chet")) {
+      ngayChetColKey = key;
+    } else if (!ghiChuChetColKey && (tLow === "ghi chú chết" || tLow === "ghi chu chet")) {
+      ghiChuChetColKey = key;
     }
   }
 
@@ -270,8 +276,14 @@ export function parsePopulationExcel(arrayBuffer, fileName = "NhanKhau.xlsx") {
       colL = getIdxVal(11);
     }
 
+    const ngayChet = ngayChetColKey ? (colValues[ngayChetColKey] || "").trim() : "";
+    const ghiChuChet = ghiChuChetColKey ? (colValues[ghiChuChetColKey] || "").trim() : "";
     const allNotes = `${ghiChuKhac} ${ghiChuExtra} ${loaiCuTru} ${colL} ${quanHe}`.toLowerCase();
-    const isChetFlag = allNotes.includes("chết") || allNotes.includes("tử vong");
+    const isChetFlag =
+      allNotes.includes("chết") ||
+      allNotes.includes("tử vong") ||
+      Boolean(ngayChet) ||
+      Boolean(ghiChuChet);
 
     const maHo = maHoColKey ? (colValues[maHoColKey] || "").trim() : "";
     const ctvYt = ctvYtColKey ? (colValues[ctvYtColKey] || "").trim() : "";
@@ -310,6 +322,8 @@ export function parsePopulationExcel(arrayBuffer, fileName = "NhanKhau.xlsx") {
       danToc,
       tdvh,
       tinhTrangHonNhan,
+      ngayChet,
+      ghiChuChet,
       isChet: isChetFlag,
       marks: [],
       colValues
