@@ -147,6 +147,16 @@ create policy "audit_select_admin"
   using (exists (select 1 from public.current_user_profile() cp where cp.role = 'admin'));
 
 -- ============================================================================
+-- CẤP QUYỀN TRUY CẬP BẢNG CHO TÀI KHOẢN ĐÃ ĐĂNG NHẬP (AUTHENTICATED)
+-- ============================================================================
+grant usage on schema public to authenticated;
+grant select, insert, update on public.profiles to authenticated;
+grant select, insert, update on public.encrypted_vaults to authenticated;
+grant select, insert on public.audit_logs to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+grant execute on function public.current_user_profile() to authenticated;
+
+-- ============================================================================
 -- MẪU GÁN QUYỀN ADMIN CHO TÀI KHOẢN ĐẦU TIÊN (bỏ dấu -- để chạy sau khi tạo user)
 -- ============================================================================
 -- insert into public.profiles (id, email, full_name, role, scope_hamlet, is_active)

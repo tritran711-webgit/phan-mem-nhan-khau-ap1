@@ -5,11 +5,13 @@ import {
 } from "./crypto.js";
 import {
   checkCloudVaultMeta,
+  clearPersistedSession,
   fetchAuditLogs,
   getCloudConfig,
   isCloudConfigured,
   pullEncryptedVaultFromCloud,
   pushEncryptedVaultToCloud,
+  restorePersistedSession,
   saveCloudConfig,
   signInWithSupabase,
   signOutSupabase
@@ -116,8 +118,31 @@ const state = {
   auditLogs: [],
   loginError: "",
   loginBusy: false,
+  bootingSession: true,
   pwaPromptEvent: null
 };
+
+const SESSION_VAULT_PASS_KEY = "nk_ap1_session_vault_pass";
+
+function setSessionVaultPass(pass) {
+  state.sessionVaultPass = pass || "";
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      if (state.sessionVaultPass) sessionStorage.setItem(SESSION_VAULT_PASS_KEY, state.sessionVaultPass);
+      else sessionStorage.removeItem(SESSION_VAULT_PASS_KEY);
+    }
+  } catch {}
+}
+
+function getSessionVaultPass() {
+  if (state.sessionVaultPass) return state.sessionVaultPass;
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      return sessionStorage.getItem(SESSION_VAULT_PASS_KEY) || "";
+    }
+  } catch {}
+  return "";
+}
 
 let __filterTimer = null;
 
@@ -370,6 +395,10 @@ function renderLoginGate() {
             <label class="form-label" for="loginPassword">Mật khẩu</label>
             <input id="loginPassword" name="password" type="password" class="form-input" required placeholder="Nhập mật khẩu..." autocomplete="current-password" />
           </div>
+          <label class="check-pill" style="width:100%;justify-content:flex-start;margin-bottom:14px;background:var(--royal-50);border-color:var(--royal-100);color:var(--royal-900);">
+            <input id="remember10Days" name="remember10Days" type="checkbox" checked />
+            <span>Lưu đăng nhập trong 10 ngày trên thiết bị này</span>
+          </label>
           <button type="submit" class="btn btn-primary btn-full" ${state.loginBusy ? "disabled" : ""}>
             ${ICONS.lock}
             <span>${state.loginBusy ? "Đang xác thực..." : "Đăng nhập hệ thống"}</span>
@@ -1039,6 +1068,11 @@ function renderSecurityPwaView() {
           <li><strong>Hiển thị đầy đủ khi đã đăng nhập + Mã hóa AES-256-GCM:</strong> Không che CCCD/BHYT/SĐT trên giao diện làm việc, mã hóa chuẩn AES-256-GCM khi xuất/nhập bản sao lưu (<code>.nkenc</code>).</li>
           <li><strong>Xử lý Excel 100% tại máy anh:</strong> Khi anh nạp file Excel gốc, dữ liệu chỉ nằm trong bộ nhớ trình duyệt, không tải lên máy chủ nào.</li>
           <li><strong>Service Worker an toàn:</strong> Chỉ lưu đệm khung giao diện & logo, <strong>không cache dữ liệu công dân</strong>.</li>
+          ${
+            state.cloudSession?.rememberUntil > Date.now()
+              ? `<li><strong>Phiên đăng nhập 10 ngày:</strong> Đang lưu đến <strong>${escapeHtml(new Date(state.cloudSession.rememberUntil).toLocaleString("vi-VN"))}</strong> (còn ${Math.max(1, Math.ceil((state.cloudSession.rememberUntil - Date.now()) / 86400000))} ngày).</li>`
+              : ""
+          }
         </ul>
         <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" id="lockAppBtn" class="btn btn-danger-soft">
@@ -1638,6 +1672,18 @@ const TAB_META = {
 
 function renderApp(focusId = null, selStart = null) {
   const appEl = document.getElementById("app");
+  if (state.bootingSession) {
+    appEl.innerHTML = `
+      <div class="login-gate">
+        <div class="login-card" style="text-align:center;padding:36px 24px;">
+          <img src="./icons/icon-192.png" alt="Logo Ấp 1" class="login-logo" style="width:68px;height:68px;" />
+          <div style="font-size:15px;font-weight:700;color:var(--royal-900);margin-top:8px;">Đang khôi phục phiên đăng nhập...</div>
+          <div style="font-size:12.5px;color:var(--slate-500);margin-top:4px;">Vui lòng chờ trong giây lát</div>
+        </div>
+      </div>
+    `;
+    return;
+  }
   if (!state.user) {
     appEl.innerHTML = renderLoginGate();
     bindLoginEvents();
@@ -1819,16 +1865,17 @@ function bindLoginEvents() {
     state.loginBusy = true;
     const emailVal = fd.get("email");
     const passVal = fd.get("password");
+    const remember10Days = Boolean(document.getElementById("remember10Days")?.checked);
     renderApp();
     try {
-      const session = await signInWithSupabase(emailVal, passVal);
+      const session = await signInWithSupabase(emailVal, passVal, remember10Days);
       state.loginBusy = false;
       state.cloudSession = session;
       state.user = session.user;
       state.filters.hamlet = state.user.scopeHamlet || "ALL";
       state.activeTab = "citizens";
       state.page = 1;
-      state.sessionVaultPass = "";
+      setSessionVaultPass("");
 
       const meta = await checkCloudVaultMeta(session);
       state.cloudVaultMeta = meta;
@@ -1901,13 +1948,14 @@ function bindAppEvents() {
   // Logout
   ["desktopLogoutBtn", "mobileLogoutBtn", "lockAppBtn"].forEach((id) => {
     document.getElementById(id)?.addEventListener("click", () => {
+      clearPersistedSession();
+      setSessionVaultPass("");
       if (state.cloudSession?.accessToken) {
         signOutSupabase(state.cloudSession.accessToken).catch(() => {});
       }
       state.cloudSession = null;
       state.cloudVaultMeta = null;
       state.cloudUnlockModal = null;
-      state.sessionVaultPass = "";
       state.auditLogs = [];
       state.user = null;
       state.drawerTargetId = null;
@@ -2593,7 +2641,7 @@ function bindAppEvents() {
           state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
           saveReportHeader(state.reportHeader);
         }
-        state.sessionVaultPass = pass;
+        setSessionVaultPass(pass);
         state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
         state.cloudVaultMeta = {
           exists: true,
@@ -2616,7 +2664,7 @@ function bindAppEvents() {
           reportHeader: state.reportHeader,
           passphrase: pass
         });
-        state.sessionVaultPass = pass;
+        setSessionVaultPass(pass);
         state.cloudVaultMeta = {
           exists: true,
           scopeKey: res.scopeKey,
@@ -2658,6 +2706,7 @@ function bindAppEvents() {
         reportHeader: state.reportHeader,
         passphrase: pass
       });
+      setSessionVaultPass(pass);
       setStatus("cloudSyncStatus", `Đã đồng bộ ${formatNumber(res.recordCount)} hồ sơ (mã hóa) lên khu vực "${res.scopeKey}".`);
       showToast("Đã đẩy dữ liệu mã hóa lên Cloud!");
     } catch (err) {
@@ -2686,6 +2735,7 @@ function bindAppEvents() {
         saveReportHeader(state.reportHeader);
       }
       state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
+      setSessionVaultPass(pass);
       state.selectedIds.clear();
       state.drawerTargetId = null;
       state.page = 1;
@@ -2743,4 +2793,68 @@ if ("serviceWorker" in navigator) {
   });
 }
 
-renderApp();
+async function bootstrapApp() {
+  renderApp();
+  try {
+    const restored = await restorePersistedSession();
+    if (restored && restored.user) {
+      state.cloudSession = restored;
+      state.user = restored.user;
+      state.filters.hamlet = state.user.scopeHamlet || "ALL";
+      state.activeTab = "citizens";
+      state.bootingSession = false;
+
+      const meta = await checkCloudVaultMeta(restored);
+      state.cloudVaultMeta = meta;
+      const savedPass = getSessionVaultPass();
+
+      if (meta?.exists && savedPass) {
+        try {
+          const { payload, scopeKey, updatedAt, updatedByName } = await pullEncryptedVaultFromCloud({
+            session: restored,
+            passphrase: savedPass
+          });
+          const list = Array.isArray(payload?.citizens) ? payload.citizens : [];
+          state.citizens = list.map((c, idx) => ({
+            ...c,
+            id: c.id ?? idx + 1,
+            marks: Array.isArray(c.marks) ? [...c.marks] : []
+          }));
+          if (payload?.marksStore) state.marksStore = payload.marksStore;
+          if (payload?.reportHeader) {
+            state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
+            saveReportHeader(state.reportHeader);
+          }
+          state.sessionVaultPass = savedPass;
+          state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
+          state.cloudVaultMeta = {
+            exists: true,
+            scopeKey,
+            recordCount: list.length,
+            updatedAt,
+            updatedByName
+          };
+          renderApp();
+          showToast(`Đã khôi phục phiên đăng nhập & tải ${formatNumber(list.length)} hồ sơ!`);
+          return;
+        } catch {
+          setSessionVaultPass("");
+        }
+      }
+
+      if (meta?.exists) {
+        state.cloudUnlockModal = { mode: "unlock", meta, error: "", busy: false };
+        renderApp("modalVaultPassInput");
+      } else {
+        renderApp();
+      }
+      return;
+    }
+  } catch {
+    clearPersistedSession();
+  }
+  state.bootingSession = false;
+  renderApp();
+}
+
+bootstrapApp();
