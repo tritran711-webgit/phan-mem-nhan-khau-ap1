@@ -164,6 +164,7 @@ export async function downloadEncryptedBackup(
   if (extraData && typeof extraData === "object") {
     if (extraData.marksStore) payload.marksStore = extraData.marksStore;
     if (extraData.reportHeader) payload.reportHeader = extraData.reportHeader;
+    if (Array.isArray(extraData.meetings)) payload.meetings = extraData.meetings;
   }
   const envelope = await encryptData(payload, passphrase);
 

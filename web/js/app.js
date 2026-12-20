@@ -57,6 +57,29 @@ import {
   printListOrSummaryPdf
 } from "./excel-io.js";
 import {
+  CUSTOM_LOCATION_VALUE,
+  MEETING_LOCATION_PRESETS,
+  countMeetingStats,
+  createMeetingId,
+  deleteMeetingFileBlob,
+  downloadMeetingAttachment,
+  downloadMeetingIcs,
+  exportMeetingsExcel,
+  formatFileSize,
+  getMeetingStatus,
+  getUpcomingAlertMeeting,
+  hydrateMeetingsFromLocalDb,
+  loadMeetingsLocal,
+  normalizeMeeting,
+  openAttachmentInNewTab,
+  prepareMeetingsForCloudSync,
+  printMeetingsPdf,
+  readFileForMeetingAttachment,
+  resolveAttachmentDataUrl,
+  saveMeetingsLocal,
+  sortMeetings
+} from "./meeting-engine.js";
+import {
   calculateAge,
   calculateTdvh,
   escapeHtml,
@@ -116,6 +139,18 @@ const state = {
   cloudUnlockModal: null, // { mode: 'unlock' | 'push', meta, error, busy }
   sessionVaultPass: "", // chỉ giữ trong RAM phiên hiện tại, xóa sạch khi đăng xuất
   auditLogs: [],
+  meetings: loadMeetingsLocal(),
+  meetingFilters: {
+    search: "",
+    location: "ALL",
+    status: "ALL"
+  },
+  meetingModal: null, // { mode: 'add' | 'edit', editingId, draft }
+  meetingDeleteConfirm: null, // { id, summary }
+  filePreviewModal: null, // { name, type, size, dataUrl, meetingId, attId }
+  dismissedAlertMeetingId: null,
+  quickAttachMeetingId: null,
+  notifPermission: typeof Notification !== "undefined" ? Notification.permission : "unsupported",
   loginError: "",
   loginBusy: false,
   bootingSession: true,
@@ -164,7 +199,14 @@ const ICONS = {
   printer: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg>`,
   trash: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`,
   filter: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>`,
-  close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`
+  close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`,
+  calendar: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>`,
+  clock: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+  mapPin: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`,
+  paperclip: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
+  bell: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`,
+  eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>`
 };
 
 // ============================================================================
@@ -1035,6 +1077,524 @@ function renderReportsView() {
 }
 
 // ============================================================================
+// RENDER: MEETINGS VIEW (MODULE 6 — LỊCH HỌP, ĐÍNH KÈM & BÁO THỜI GIAN)
+// ============================================================================
+function getTodayInputDate() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function getLocationBadgeClass(location) {
+  const loc = String(location || "").trim().toUpperCase();
+  if (loc === "HT-ĐU") return "badge-rose";
+  if (loc === "UBND") return "badge-blue";
+  if (loc === "CAX") return "badge-gold";
+  return "badge-emerald";
+}
+
+function isPreviewableAttachment(att) {
+  const t = String(att?.type || "").toLowerCase();
+  const name = String(att?.name || "").toLowerCase();
+  return (
+    t.startsWith("image/") ||
+    t === "application/pdf" ||
+    /\.(jpg|jpeg|png|webp|gif|pdf)$/.test(name)
+  );
+}
+
+function getFilteredMeetings() {
+  const f = state.meetingFilters;
+  const qNorm = normalizeVN(f.search || "");
+  const now = new Date();
+  const sorted = sortMeetings(state.meetings, now);
+
+  return sorted.filter((m) => {
+    if (f.location !== "ALL") {
+      if (f.location === CUSTOM_LOCATION_VALUE) {
+        if (m.locationPreset !== CUSTOM_LOCATION_VALUE) return false;
+      } else if (m.location !== f.location) {
+        return false;
+      }
+    }
+    const st = getMeetingStatus(m, now);
+    if (f.status === "ACTIVE" && st.state === "past") return false;
+    if (f.status === "TODAY" && st.state !== "today" && st.state !== "urgent" && st.state !== "ongoing") {
+      return false;
+    }
+    if (f.status === "PAST" && st.state !== "past") return false;
+
+    if (qNorm) {
+      const filesText = (m.attachments || []).map((a) => a.name).join(" ");
+      const hay = normalizeVN(`${m.content} ${m.location} ${m.date} ${m.time} ${filesText}`);
+      if (!hay.includes(qNorm)) return false;
+    }
+    return true;
+  });
+}
+
+function openMeetingModal(mode = "add", meeting = null) {
+  if (mode === "edit" && meeting) {
+    const isCustom = meeting.locationPreset === CUSTOM_LOCATION_VALUE;
+    state.meetingModal = {
+      mode: "edit",
+      editingId: meeting.id,
+      draft: {
+        date: meeting.date || getTodayInputDate(),
+        time: meeting.time || "08:00",
+        locationPreset: isCustom ? CUSTOM_LOCATION_VALUE : (meeting.locationPreset || "HT-ĐU"),
+        customLocation: isCustom ? (meeting.location || "") : "",
+        content: meeting.content || "",
+        attachments: (meeting.attachments || []).map((a) => ({ ...a }))
+      }
+    };
+  } else {
+    state.meetingModal = {
+      mode: "add",
+      editingId: null,
+      draft: {
+        date: getTodayInputDate(),
+        time: "08:00",
+        locationPreset: MEETING_LOCATION_PRESETS[0].value,
+        customLocation: "",
+        content: "",
+        attachments: []
+      }
+    };
+  }
+  renderApp();
+}
+
+function syncMeetingDraftFromForm() {
+  if (!state.meetingModal) return;
+  const form = document.getElementById("meetingForm");
+  if (!form) return;
+  const d = state.meetingModal.draft;
+  const dateEl = form.querySelector('[name="date"]');
+  const timeEl = form.querySelector('[name="time"]');
+  const presetEl = form.querySelector('[name="locationPreset"]');
+  const customEl = form.querySelector('[name="customLocation"]');
+  const contentEl = form.querySelector('[name="content"]');
+  if (dateEl) d.date = dateEl.value;
+  if (timeEl) d.time = timeEl.value;
+  if (presetEl) d.locationPreset = presetEl.value;
+  if (customEl) d.customLocation = customEl.value;
+  if (contentEl) d.content = contentEl.value;
+}
+
+function renderUpcomingMeetingBanner() {
+  const alertMtg = getUpcomingAlertMeeting(state.meetings);
+  if (!alertMtg || alertMtg.id === state.dismissedAlertMeetingId) return "";
+  const st = getMeetingStatus(alertMtg);
+  const firstAtt = (alertMtg.attachments || [])[0];
+  const snippet = (alertMtg.content || "Cuộc họp sắp diễn ra").split(/\r?\n/)[0];
+  const bannerTone = st.state === "ongoing" ? "tone-ongoing" : st.state === "urgent" ? "tone-urgent" : "tone-today";
+
+  return `
+    <div class="meeting-alert-banner ${bannerTone}">
+      <div class="meeting-alert-main">
+        <span class="meeting-alert-icon">${ICONS.bell}</span>
+        <div style="min-width:0;flex:1;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="badge ${st.badgeClass} ${st.state === "urgent" || st.state === "ongoing" ? "meeting-pulse" : ""}" data-meeting-countdown="${escapeHtml(alertMtg.id)}">${escapeHtml(st.countdownText)}</span>
+            <span class="badge ${getLocationBadgeClass(alertMtg.location)}">${escapeHtml(alertMtg.location || "—")}</span>
+            <span style="font-size:12px;font-weight:700;color:var(--slate-700);">${escapeHtml(st.timeFormatted)} · ${escapeHtml(st.dateFormatted)}</span>
+          </div>
+          <div class="meeting-alert-text">${escapeHtml(snippet)}</div>
+        </div>
+      </div>
+      <div class="meeting-alert-actions">
+        ${
+          firstAtt
+            ? `<button type="button" class="btn btn-soft btn-sm" data-download-att-meeting="${escapeHtml(alertMtg.id)}" data-download-att-id="${escapeHtml(firstAtt.id)}">
+                ${ICONS.download}
+                <span>Tải file</span>
+               </button>`
+            : ""
+        }
+        ${
+          state.activeTab !== "meetings"
+            ? `<button type="button" class="btn btn-primary btn-sm" data-tab="meetings">Xem lịch họp</button>`
+            : ""
+        }
+        <button type="button" class="btn btn-secondary btn-sm" id="dismissMeetingAlertBtn" title="Ẩn tạm thông báo này" aria-label="Ẩn thông báo">×</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderMeetingsView() {
+  const now = new Date();
+  const stats = countMeetingStats(state.meetings, now);
+  const filtered = getFilteredMeetings();
+  const f = state.meetingFilters;
+  const hasFilter = Boolean(f.search.trim() || f.location !== "ALL" || f.status !== "ALL");
+  const notifLabel =
+    state.notifPermission === "granted"
+      ? "Đã bật nhắc lịch"
+      : state.notifPermission === "denied"
+        ? "Thông báo bị chặn"
+        : "Bật nhắc lịch";
+
+  return `
+    <!-- KPI Cards -->
+    <div class="kpi-grid">
+      <div class="kpi-card" style="--kpi-color:var(--royal-800);--kpi-bg:var(--royal-50);">
+        <div class="kpi-header">
+          <span class="kpi-label">Tổng lịch họp</span>
+          <span class="kpi-icon">${ICONS.calendar}</span>
+        </div>
+        <div class="kpi-value tabular-nums">${formatNumber(stats.total)}</div>
+        <div class="kpi-sub">Đã lưu trong hệ thống</div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-color:var(--rose-600);--kpi-bg:var(--rose-100);">
+        <div class="kpi-header">
+          <span class="kpi-label">Đang / Sắp tới (24h)</span>
+          <span class="kpi-icon">${ICONS.bell}</span>
+        </div>
+        <div class="kpi-value tabular-nums">${formatNumber(stats.alertCount)}</div>
+        <div class="kpi-sub">Cần chú ý tham dự</div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-color:var(--emerald-600);--kpi-bg:var(--emerald-100);">
+        <div class="kpi-header">
+          <span class="kpi-label">Lịch sắp tới</span>
+          <span class="kpi-icon">${ICONS.clock}</span>
+        </div>
+        <div class="kpi-value tabular-nums">${formatNumber(stats.upcomingCount)}</div>
+        <div class="kpi-sub">Chưa đến giờ họp</div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-color:var(--slate-600);--kpi-bg:var(--slate-100);">
+        <div class="kpi-header">
+          <span class="kpi-label">Đã diễn ra</span>
+          <span class="kpi-icon">${ICONS.clipboard}</span>
+        </div>
+        <div class="kpi-value tabular-nums">${formatNumber(stats.pastCount)}</div>
+        <div class="kpi-sub">Lưu trữ để tra cứu</div>
+      </div>
+    </div>
+
+    <!-- Filter & Action Toolbar -->
+    <div class="panel-card filter-panel">
+      <div class="filter-row">
+        <div class="search-box">
+          ${ICONS.search}
+          <input id="meetingSearchInput" class="search-input" type="text"
+            value="${escapeHtml(f.search)}"
+            placeholder="Tìm nội dung họp, địa điểm, tên file đính kèm..." />
+        </div>
+
+        <select id="meetingFilterLocation" class="filter-select">
+          <option value="ALL" ${f.location === "ALL" ? "selected" : ""}>Địa điểm: Tất cả</option>
+          ${MEETING_LOCATION_PRESETS.map(
+            (p) => `<option value="${escapeHtml(p.value)}" ${f.location === p.value ? "selected" : ""}>${escapeHtml(p.value)}</option>`
+          ).join("")}
+          <option value="${CUSTOM_LOCATION_VALUE}" ${f.location === CUSTOM_LOCATION_VALUE ? "selected" : ""}>Khác (tự nhập)</option>
+        </select>
+
+        <select id="meetingFilterStatus" class="filter-select">
+          <option value="ALL" ${f.status === "ALL" ? "selected" : ""}>Trạng thái: Tất cả</option>
+          <option value="ACTIVE" ${f.status === "ACTIVE" ? "selected" : ""}>Đang & Sắp diễn ra</option>
+          <option value="TODAY" ${f.status === "TODAY" ? "selected" : ""}>Hôm nay</option>
+          <option value="PAST" ${f.status === "PAST" ? "selected" : ""}>Đã diễn ra</option>
+        </select>
+
+        ${hasFilter ? `<button type="button" id="resetMeetingFilterBtn" class="btn btn-secondary btn-sm">Xóa lọc</button>` : ""}
+      </div>
+
+      <div class="adv-filter-row" style="justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="enableMeetingNotifBtn" class="btn ${state.notifPermission === "granted" ? "btn-soft" : "btn-secondary"} btn-sm" ${state.notifPermission === "unsupported" ? "disabled" : ""}>
+            ${ICONS.bell}
+            <span>${notifLabel}</span>
+          </button>
+          <span style="font-size:12px;color:var(--slate-500);">Tự động báo đếm ngược & nhắc trước 30 phút, 15 phút, đúng giờ họp.</span>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="exportMeetingsExcelBtn" class="btn btn-secondary btn-sm">
+            ${ICONS.download}
+            <span>Xuất Excel (.xlsx)</span>
+          </button>
+          <button type="button" id="printMeetingsPdfBtn" class="btn btn-soft btn-sm">
+            ${ICONS.printer}
+            <span>In / PDF</span>
+          </button>
+          <button type="button" id="openAddMeetingBtn" class="btn btn-primary btn-sm">
+            ${ICONS.plus}
+            <span>Thêm lịch họp</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Meetings List -->
+    ${
+      filtered.length
+        ? `<div class="meeting-list">
+            ${filtered
+              .map((m) => {
+                const st = getMeetingStatus(m, now);
+                const statusClass = `status-${st.state}`;
+                const parts = st.dateFormatted.split(", ");
+                const thu = parts.length > 1 ? parts[0] : "";
+                const ngay = parts.length > 1 ? parts[1] : st.dateFormatted;
+                const atts = m.attachments || [];
+                return `
+                  <article class="panel-card meeting-card ${statusClass}">
+                    <div class="meeting-time-box">
+                      <div class="meeting-time-hour tabular-nums">${escapeHtml(st.timeFormatted)}</div>
+                      <div class="meeting-time-date tabular-nums">${escapeHtml(ngay)}</div>
+                      <div class="meeting-time-weekday">${escapeHtml(thu)}</div>
+                    </div>
+
+                    <div class="meeting-body">
+                      <div class="meeting-meta-row">
+                        <span class="badge ${st.badgeClass} ${st.state === "urgent" || st.state === "ongoing" ? "meeting-pulse" : ""}" data-meeting-countdown="${escapeHtml(m.id)}">${escapeHtml(st.countdownText)}</span>
+                        <span class="badge ${getLocationBadgeClass(m.location)}">
+                          ${ICONS.mapPin}
+                          <span>${escapeHtml(m.location || "Chưa rõ địa điểm")}</span>
+                        </span>
+                      </div>
+
+                      <div class="meeting-content">${escapeHtml(m.content || "—")}</div>
+
+                      <!-- Khu vực tệp đính kèm & tải file -->
+                      <div class="meeting-att-section">
+                        <div class="meeting-att-list">
+                          ${
+                            atts.length
+                              ? atts
+                                  .map(
+                                    (att) => `
+                                <div class="meeting-att-chip">
+                                  <span class="meeting-att-name" title="${escapeHtml(att.name)}">
+                                    ${ICONS.paperclip}
+                                    <span>${escapeHtml(att.name)}</span>
+                                    <span class="meeting-att-size">(${escapeHtml(formatFileSize(att.size))}${att.localOnly ? " · cục bộ" : ""})</span>
+                                  </span>
+                                  <div class="meeting-att-btns">
+                                    ${
+                                      isPreviewableAttachment(att)
+                                        ? `<button type="button" class="btn btn-secondary btn-sm meeting-mini-btn" data-preview-att-meeting="${escapeHtml(m.id)}" data-preview-att-id="${escapeHtml(att.id)}" title="Xem nhanh">
+                                            ${ICONS.eye}
+                                            <span>Xem</span>
+                                           </button>`
+                                        : ""
+                                    }
+                                    <button type="button" class="btn btn-soft btn-sm meeting-mini-btn" data-download-att-meeting="${escapeHtml(m.id)}" data-download-att-id="${escapeHtml(att.id)}" title="Tải file xuống">
+                                      ${ICONS.download}
+                                      <span>Tải file</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              `
+                                  )
+                                  .join("")
+                              : `<span style="font-size:12px;color:var(--slate-500);">Chưa có tệp / giấy mời đính kèm</span>`
+                          }
+                        </div>
+
+                        <div class="meeting-card-actions">
+                          <button type="button" class="btn btn-gold btn-sm" data-quick-attach-meeting="${escapeHtml(m.id)}" title="Bấm chọn & tải file đính kèm">
+                            ${ICONS.upload}
+                            <span>Tải file lên</span>
+                          </button>
+                          <button type="button" class="btn btn-secondary btn-sm" data-download-ics="${escapeHtml(m.id)}" title="Tải file lịch .ics thêm vào điện thoại/máy tính">
+                            ${ICONS.calendar}
+                            <span>Lưu lịch (.ics)</span>
+                          </button>
+                          <button type="button" class="btn btn-secondary btn-sm" data-edit-meeting="${escapeHtml(m.id)}">
+                            ${ICONS.edit}
+                            <span>Sửa</span>
+                          </button>
+                          <button type="button" class="btn btn-danger-soft btn-sm" data-ask-delete-meeting="${escapeHtml(m.id)}">
+                            ${ICONS.trash}
+                            <span>Xóa</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                `;
+              })
+              .join("")}
+          </div>`
+        : `<div class="panel-card" style="padding:36px 20px;text-align:center;">
+            <div style="font-size:16px;font-weight:800;color:var(--royal-900);margin-bottom:6px;">
+              ${state.meetings.length ? "Không tìm thấy lịch họp phù hợp điều kiện lọc" : "Chưa có lịch họp nào được tạo"}
+            </div>
+            <p style="margin:0 0 16px;font-size:13px;color:var(--slate-600);max-width:460px;margin-left:auto;margin-right:auto;">
+              Bấm <strong>Thêm lịch họp</strong> để ghi ngày, giờ, chọn địa điểm (<strong>HT-ĐU</strong>, <strong>UBND</strong>, <strong>CAX</strong> hoặc tự nhập), nội dung họp và tải file giấy mời đính kèm.
+            </p>
+            <button type="button" class="btn btn-primary" id="emptyAddMeetingBtn">
+              ${ICONS.plus}
+              <span>Thêm lịch họp đầu tiên</span>
+            </button>
+          </div>`
+    }
+  `;
+}
+
+function renderMeetingModal() {
+  if (!state.meetingModal) return "";
+  const { mode, draft } = state.meetingModal;
+  const isCustom = draft.locationPreset === CUSTOM_LOCATION_VALUE;
+  const atts = draft.attachments || [];
+
+  return `
+    <div class="modal-backdrop" id="meetingModalBackdrop">
+      <div class="modal-box" style="max-width:590px;">
+        <div style="padding:16px 20px;background:var(--royal-800);color:var(--white);display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:15.5px;">${mode === "edit" ? "Sửa Lịch Họp" : "Thêm Lịch Họp Mới"}</strong>
+          <button type="button" id="closeMeetingModalBtn" class="logout-btn">${ICONS.close}</button>
+        </div>
+
+        <form id="meetingForm" style="padding:18px 20px;max-height:80vh;overflow-y:auto;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+            <div class="form-group">
+              <label class="form-label" for="meetingDateInput">Ngày họp *</label>
+              <input id="meetingDateInput" name="date" type="date" class="form-input" required value="${escapeHtml(draft.date || getTodayInputDate())}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="meetingTimeInput">Giờ họp *</label>
+              <input id="meetingTimeInput" name="time" type="time" class="form-input" required value="${escapeHtml(draft.time || "08:00")}" />
+              <div class="quick-time-chips">
+                ${["07:30", "08:00", "13:30", "14:00"]
+                  .map(
+                    (t) => `<button type="button" class="slot-tab" data-quick-time="${t}">${t}</button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="meetingLocationSelect">Địa điểm *</label>
+            <select id="meetingLocationSelect" name="locationPreset" class="form-input">
+              ${MEETING_LOCATION_PRESETS.map(
+                (p) => `<option value="${escapeHtml(p.value)}" ${draft.locationPreset === p.value ? "selected" : ""}>${escapeHtml(p.label)}</option>`
+              ).join("")}
+              <option value="${CUSTOM_LOCATION_VALUE}" ${isCustom ? "selected" : ""}>Khác — Tự nhập địa điểm...</option>
+            </select>
+          </div>
+
+          <div class="form-group ${isCustom ? "" : "hidden"}" id="meetingCustomLocationWrap">
+            <label class="form-label" for="meetingCustomLocationInput">Tự nhập địa điểm họp *</label>
+            <input id="meetingCustomLocationInput" name="customLocation" type="text" class="form-input"
+              ${isCustom ? "required" : ""}
+              value="${escapeHtml(draft.customLocation || "")}"
+              placeholder="VD: Văn phòng Ấp 1, Nhà văn hóa ấp..." />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="meetingContentInput">Nội dung họp *</label>
+            <textarea id="meetingContentInput" name="content" rows="4" class="form-input" required
+              placeholder="Nhập nội dung cuộc họp, thành phần tham dự, lưu ý chuẩn bị..."
+              style="resize:vertical;min-height:92px;">${escapeHtml(draft.content || "")}</textarea>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Tải file giấy mời / tài liệu họp (tùy chọn)</label>
+            <input id="meetingModalFileInput" type="file" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp,.txt,.zip" class="hidden" />
+            <div class="meeting-upload-zone" id="meetingUploadZoneBtn">
+              <div style="display:flex;align-items:center;justify-content:center;gap:8px;font-weight:700;color:var(--royal-800);">
+                ${ICONS.upload}
+                <span>Bấm chọn / Tải file lên</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--slate-500);margin-top:4px;">
+                Hỗ trợ PDF, Word, Excel, Ảnh chụp giấy mời (≤ 15MB/file; file ≤ 2MB sẽ tự đồng bộ lên Cloud)
+              </div>
+            </div>
+
+            ${
+              atts.length
+                ? `<div class="meeting-att-list" style="margin-top:10px;">
+                    ${atts
+                      .map(
+                        (att) => `
+                      <div class="meeting-att-chip">
+                        <span class="meeting-att-name" title="${escapeHtml(att.name)}">
+                          ${ICONS.paperclip}
+                          <span>${escapeHtml(att.name)}</span>
+                          <span class="meeting-att-size">(${escapeHtml(formatFileSize(att.size))}${att.localOnly ? " · cục bộ" : ""})</span>
+                        </span>
+                        <div class="meeting-att-btns">
+                          <button type="button" class="btn btn-soft btn-sm meeting-mini-btn" data-draft-download-att="${escapeHtml(att.id)}">${ICONS.download}<span>Tải</span></button>
+                          <button type="button" class="btn btn-danger-soft btn-sm meeting-mini-btn" data-draft-remove-att="${escapeHtml(att.id)}">Gỡ</button>
+                        </div>
+                      </div>
+                    `
+                      )
+                      .join("")}
+                  </div>`
+                : ""
+            }
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+            <button type="button" id="cancelMeetingModalBtn" class="btn btn-secondary">Hủy</button>
+            <button type="submit" class="btn btn-primary">Lưu lịch họp</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function renderMeetingDeleteModal() {
+  if (!state.meetingDeleteConfirm) return "";
+  return `
+    <div class="modal-backdrop" id="meetingDeleteBackdrop">
+      <div class="modal-box" style="max-width:420px;">
+        <div style="padding:16px 20px;background:var(--rose-700);color:#fff;font-weight:800;font-size:15px;">
+          Xác nhận xóa lịch họp
+        </div>
+        <div style="padding:18px 20px;font-size:13.5px;color:var(--slate-700);">
+          Anh có chắc chắn muốn xóa lịch họp <strong>${escapeHtml(state.meetingDeleteConfirm.summary)}</strong> không?
+          <div style="font-size:12px;color:var(--slate-500);margin-top:8px;">
+            Các tệp đính kèm cục bộ của lịch họp này cũng sẽ được gỡ bỏ.
+          </div>
+        </div>
+        <div style="padding:12px 20px 18px;display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" id="cancelMeetingDeleteBtn" class="btn btn-secondary">Hủy</button>
+          <button type="button" id="confirmMeetingDeleteBtn" class="btn btn-danger-soft">Xóa lịch họp</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderFilePreviewModal() {
+  const pv = state.filePreviewModal;
+  if (!pv) return "";
+  return `
+    <div class="modal-backdrop" id="filePreviewBackdrop">
+      <div class="modal-box" style="max-width:780px;">
+        <div style="padding:14px 18px;background:var(--royal-900);color:var(--white);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div style="min-width:0;">
+            <div style="font-size:14.5px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(pv.name)}</div>
+            <div style="font-size:11.5px;opacity:0.8;">${escapeHtml(formatFileSize(pv.size))}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+            <button type="button" class="btn btn-gold btn-sm" id="previewDownloadBtn">
+              ${ICONS.download}
+              <span>Tải file</span>
+            </button>
+            <button type="button" id="closeFilePreviewBtn" class="logout-btn">${ICONS.close}</button>
+          </div>
+        </div>
+        <div style="padding:16px;background:var(--slate-100);text-align:center;max-height:76vh;overflow:auto;">
+          <img src="${pv.dataUrl}" alt="${escapeHtml(pv.name)}" style="max-width:100%;height:auto;border-radius:10px;box-shadow:var(--shadow-sm);" />
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ============================================================================
 // RENDER: SECURITY & PWA VIEW (WITH SEPARATE EXPORT / IMPORT STATUS)
 // ============================================================================
 function renderSecurityPwaView() {
@@ -1666,6 +2226,7 @@ const TAB_META = {
   citizens: { title: "Danh sách Nhân khẩu", sub: "Tra cứu, lọc nâng cao, tích chọn và quản lý cư dân Ấp 1" },
   households: { title: "Quản lý Hộ gia đình", sub: "Gom nhóm tự động theo Mã hộ (HSCT) & địa chỉ chuẩn hóa" },
   phieu: { title: "Phiếu Thu Tin Hàng Tháng", sub: "Theo dõi biến động Ô 1–8 và xuất mẫu A0/CTV" },
+  meetings: { title: "Lịch Họp Công Tác", sub: "Quản lý ngày giờ, địa điểm (HT-ĐU, UBND, CAX / tự nhập), tài liệu đính kèm & nhắc giờ" },
   reports: { title: "Báo cáo & Đồng bộ Excel", sub: "Bảng tổng hợp 15 chỉ tiêu, nạp & xuất file Excel gốc (.xlsx)" },
   security: { title: "Bảo mật & Cài App Điện thoại", sub: "Mã hóa AES-256-GCM (.nkenc) và ghim biểu tượng ra màn hình chính" }
 };
@@ -1695,19 +2256,29 @@ function renderApp(focusId = null, selStart = null) {
   if (state.activeTab === "citizens") contentHtml = renderCitizensView();
   else if (state.activeTab === "households") contentHtml = renderHouseholdsView();
   else if (state.activeTab === "phieu") contentHtml = renderPhieuThuTinView();
+  else if (state.activeTab === "meetings") contentHtml = renderMeetingsView();
   else if (state.activeTab === "reports") contentHtml = renderReportsView();
   else contentHtml = renderSecurityPwaView();
 
+  const mtgStats = countMeetingStats(state.meetings);
   const navItems = [
     { id: "citizens", label: "Nhân khẩu", fullLabel: "Danh sách Nhân khẩu", icon: ICONS.users },
     { id: "households", label: "Hộ dân", fullLabel: "Quản lý Hộ gia đình", icon: ICONS.home },
     { id: "phieu", label: "Thu tin", fullLabel: "Phiếu thu tin (Ô 1–8)", icon: ICONS.clipboard },
+    {
+      id: "meetings",
+      label: "Lịch họp",
+      fullLabel: "Lịch họp công tác",
+      icon: ICONS.calendar,
+      badge: mtgStats.alertCount > 0 ? mtgStats.alertCount : 0
+    },
     { id: "reports", label: "Báo cáo", fullLabel: "Báo cáo & Excel", icon: ICONS.chart },
     { id: "security", label: "Bảo mật", fullLabel: "Bảo mật & Cài App PWA", icon: ICONS.shield }
   ];
 
   appEl.innerHTML = `
     <input id="globalExcelInput" type="file" accept=".xlsx,.xlsm,.xls" class="hidden" />
+    <input id="quickMeetingFileInput" type="file" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp,.txt,.zip" class="hidden" />
     <div class="app-shell">
       <aside class="sidebar">
         <div class="sidebar-brand">
@@ -1721,7 +2292,7 @@ function renderApp(focusId = null, selStart = null) {
         <nav class="sidebar-nav">
           <div class="nav-section-label">Nghiệp vụ chính</div>
           ${navItems
-            .slice(0, 4)
+            .slice(0, 5)
             .map(
               (item) => `
             <button type="button" class="nav-item ${state.activeTab === item.id ? "active" : ""}" data-tab="${item.id}">
@@ -1776,7 +2347,7 @@ function renderApp(focusId = null, selStart = null) {
             </button>
             <button type="button" class="btn btn-primary" id="desktopAddBtn">
               ${ICONS.plus}
-              <span>Thêm nhân khẩu</span>
+              <span>${state.activeTab === "meetings" ? "Thêm lịch họp" : "Thêm nhân khẩu"}</span>
             </button>
           </div>
         </header>
@@ -1809,11 +2380,12 @@ function renderApp(focusId = null, selStart = null) {
         </header>
 
         <main class="page-content">
+          ${renderUpcomingMeetingBanner()}
           ${contentHtml}
         </main>
       </div>
 
-      <button type="button" class="fab-add" id="mobileAddBtn" aria-label="Thêm nhân khẩu">
+      <button type="button" class="fab-add" id="mobileAddBtn" aria-label="${state.activeTab === "meetings" ? "Thêm lịch họp" : "Thêm nhân khẩu"}">
         ${ICONS.plus}
       </button>
 
@@ -1824,6 +2396,7 @@ function renderApp(focusId = null, selStart = null) {
           <button type="button" class="bottom-nav-btn ${state.activeTab === item.id ? "active" : ""}" data-tab="${item.id}">
             ${item.icon}
             <span>${item.label}</span>
+            ${item.badge ? `<span class="bottom-nav-badge">${item.badge}</span>` : ""}
           </button>
         `
           )
@@ -1835,6 +2408,9 @@ function renderApp(focusId = null, selStart = null) {
     ${renderCitizenModal()}
     ${renderDeleteConfirmModal()}
     ${renderExportModal()}
+    ${renderMeetingModal()}
+    ${renderMeetingDeleteModal()}
+    ${renderFilePreviewModal()}
     ${renderCloudUnlockModal()}
     <div id="toast" class="hidden" style="position:fixed;bottom:84px;left:50%;transform:translateX(-50%);background:var(--royal-950);color:#fff;padding:10px 18px;border-radius:999px;font-size:13px;font-weight:600;box-shadow:var(--shadow-md);z-index:90;max-width:92vw;text-align:center;"></div>
   `;
@@ -2276,9 +2852,359 @@ function bindAppEvents() {
   // CRUD Add / Edit
   ["desktopAddBtn", "mobileAddBtn"].forEach((id) => {
     document.getElementById(id)?.addEventListener("click", () => {
+      if (state.activeTab === "meetings") {
+        openMeetingModal("add");
+        return;
+      }
       state.citizenModal = { mode: "add", record: { ap: state.user.scopeHamlet || OFFICIAL_HAMLETS[0] } };
       renderApp();
     });
+  });
+
+  // ========================================================================
+  // MODULE 6: MEETINGS EVENTS (LỊCH HỌP, ĐÍNH KÈM FILE, NHẮC GIỜ)
+  // ========================================================================
+  document.getElementById("dismissMeetingAlertBtn")?.addEventListener("click", () => {
+    const alertMtg = getUpcomingAlertMeeting(state.meetings);
+    if (alertMtg) state.dismissedAlertMeetingId = alertMtg.id;
+    renderApp();
+  });
+
+  let __meetingSearchTimer = null;
+  document.getElementById("meetingSearchInput")?.addEventListener("input", (e) => {
+    state.meetingFilters.search = e.target.value;
+    const selPos = e.target.selectionStart;
+    clearTimeout(__meetingSearchTimer);
+    __meetingSearchTimer = setTimeout(() => {
+      renderApp("meetingSearchInput", selPos);
+    }, 150);
+  });
+  document.getElementById("meetingFilterLocation")?.addEventListener("change", (e) => {
+    state.meetingFilters.location = e.target.value;
+    renderApp();
+  });
+  document.getElementById("meetingFilterStatus")?.addEventListener("change", (e) => {
+    state.meetingFilters.status = e.target.value;
+    renderApp();
+  });
+  document.getElementById("resetMeetingFilterBtn")?.addEventListener("click", () => {
+    state.meetingFilters = { search: "", location: "ALL", status: "ALL" };
+    renderApp();
+  });
+
+  ["openAddMeetingBtn", "emptyAddMeetingBtn"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", () => openMeetingModal("add"));
+  });
+
+  document.getElementById("enableMeetingNotifBtn")?.addEventListener("click", async () => {
+    if (typeof Notification === "undefined") {
+      showToast("Trình duyệt không hỗ trợ thông báo đẩy.");
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      state.notifPermission = perm;
+      renderApp();
+      if (perm === "granted") {
+        showToast("Đã bật thông báo nhắc lịch họp!");
+        checkMeetingReminders();
+      } else {
+        showToast("Anh chưa cấp quyền thông báo trình duyệt.");
+      }
+    } catch {
+      showToast("Không thể yêu cầu quyền thông báo trên thiết bị này.");
+    }
+  });
+
+  document.getElementById("exportMeetingsExcelBtn")?.addEventListener("click", () => {
+    try {
+      const { fileName, count } = exportMeetingsExcel(state.meetings);
+      showToast(`Đã tải ${fileName} (${count} lịch họp)!`);
+    } catch (err) {
+      showToast(err?.message || "Lỗi khi xuất file Excel lịch họp.");
+    }
+  });
+  document.getElementById("printMeetingsPdfBtn")?.addEventListener("click", () => {
+    try {
+      printMeetingsPdf(state.meetings);
+    } catch (err) {
+      showToast(err?.message || "Không thể mở cửa sổ in PDF lịch họp.");
+    }
+  });
+
+  // Card actions: Edit / Delete / Download ICS
+  document.querySelectorAll("[data-edit-meeting]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mtg = state.meetings.find((m) => m.id === btn.dataset.editMeeting);
+      if (mtg) openMeetingModal("edit", mtg);
+    });
+  });
+  document.querySelectorAll("[data-ask-delete-meeting]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mtg = state.meetings.find((m) => m.id === btn.dataset.askDeleteMeeting);
+      if (mtg) {
+        const snippet = (mtg.content || "").split(/\r?\n/)[0].slice(0, 60);
+        state.meetingDeleteConfirm = {
+          id: mtg.id,
+          summary: `${mtg.time} ngày ${mtg.date} (${mtg.location})${snippet ? ` — ${snippet}` : ""}`
+        };
+        renderApp();
+      }
+    });
+  });
+  document.getElementById("cancelMeetingDeleteBtn")?.addEventListener("click", () => {
+    state.meetingDeleteConfirm = null;
+    renderApp();
+  });
+  document.getElementById("confirmMeetingDeleteBtn")?.addEventListener("click", async () => {
+    if (!state.meetingDeleteConfirm) return;
+    const delId = state.meetingDeleteConfirm.id;
+    const target = state.meetings.find((m) => m.id === delId);
+    if (target?.attachments?.length) {
+      for (const att of target.attachments) {
+        deleteMeetingFileBlob(att.id).catch(() => {});
+      }
+    }
+    state.meetings = state.meetings.filter((m) => m.id !== delId);
+    saveMeetingsLocal(state.meetings);
+    state.meetingDeleteConfirm = null;
+    renderApp();
+    showToast("Đã xóa lịch họp!");
+  });
+
+  document.querySelectorAll("[data-download-ics]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mtg = state.meetings.find((m) => m.id === btn.dataset.downloadIcs);
+      if (!mtg) return;
+      try {
+        const { fileName } = downloadMeetingIcs(mtg);
+        showToast(`Đã tải ${fileName} (mở file để thêm vào Lịch nhắc giờ)!`);
+      } catch (err) {
+        showToast(err?.message || "Không thể tạo file lịch .ics.");
+      }
+    });
+  });
+
+  // Attachment quick upload directly on card
+  const quickMeetingInput = document.getElementById("quickMeetingFileInput");
+  document.querySelectorAll("[data-quick-attach-meeting]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.quickAttachMeetingId = btn.dataset.quickAttachMeeting;
+      quickMeetingInput?.click();
+    });
+  });
+  quickMeetingInput?.addEventListener("change", async (e) => {
+    const files = [...(e.target.files || [])];
+    const targetId = state.quickAttachMeetingId;
+    e.target.value = "";
+    state.quickAttachMeetingId = null;
+    if (!files.length || !targetId) return;
+    const mtg = state.meetings.find((m) => m.id === targetId);
+    if (!mtg) return;
+    let added = 0;
+    for (const file of files) {
+      try {
+        const att = await readFileForMeetingAttachment(file);
+        mtg.attachments = [...(mtg.attachments || []), att];
+        added++;
+      } catch (err) {
+        showToast(err?.message || `Không thể tải tệp "${file.name}".`);
+      }
+    }
+    if (added > 0) {
+      mtg.updatedAt = new Date().toISOString();
+      saveMeetingsLocal(state.meetings);
+      renderApp();
+      showToast(`Đã đính kèm ${added} tệp vào lịch họp!`);
+    }
+  });
+
+  // Attachment download & preview on cards / banner
+  document.querySelectorAll("[data-download-att-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mId = btn.dataset.downloadAttMeeting;
+      const aId = btn.dataset.downloadAttId;
+      const mtg = state.meetings.find((m) => m.id === mId);
+      const att = mtg?.attachments?.find((a) => a.id === aId);
+      if (!att) return;
+      try {
+        await downloadMeetingAttachment(att);
+        showToast(`Đang tải file: ${att.name}`);
+      } catch (err) {
+        showToast(err?.message || "Không thể tải tệp đính kèm.");
+      }
+    });
+  });
+  document.querySelectorAll("[data-preview-att-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mId = btn.dataset.previewAttMeeting;
+      const aId = btn.dataset.previewAttId;
+      const mtg = state.meetings.find((m) => m.id === mId);
+      const att = mtg?.attachments?.find((a) => a.id === aId);
+      if (!att) return;
+      try {
+        const isImg = String(att.type || "").toLowerCase().startsWith("image/") || /\.(jpg|jpeg|png|webp|gif)$/i.test(att.name || "");
+        if (isImg) {
+          const dataUrl = await resolveAttachmentDataUrl(att);
+          if (!dataUrl) throw new Error("Không tìm thấy nội dung ảnh trên thiết bị này.");
+          state.filePreviewModal = { name: att.name, type: att.type, size: att.size, dataUrl, meetingId: mId, attId: aId };
+          renderApp();
+        } else {
+          await openAttachmentInNewTab(att);
+        }
+      } catch (err) {
+        showToast(err?.message || "Không thể xem tệp đính kèm.");
+      }
+    });
+  });
+  document.getElementById("closeFilePreviewBtn")?.addEventListener("click", () => {
+    state.filePreviewModal = null;
+    renderApp();
+  });
+  document.getElementById("filePreviewBackdrop")?.addEventListener("click", (e) => {
+    if (e.target.id === "filePreviewBackdrop") {
+      state.filePreviewModal = null;
+      renderApp();
+    }
+  });
+  document.getElementById("previewDownloadBtn")?.addEventListener("click", async () => {
+    const pv = state.filePreviewModal;
+    if (!pv) return;
+    try {
+      await downloadMeetingAttachment(pv);
+    } catch (err) {
+      showToast(err?.message || "Không thể tải tệp.");
+    }
+  });
+
+  // Meeting Modal events
+  ["closeMeetingModalBtn", "cancelMeetingModalBtn"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", () => {
+      state.meetingModal = null;
+      renderApp();
+    });
+  });
+  document.querySelectorAll("[data-quick-time]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tInput = document.getElementById("meetingTimeInput");
+      if (tInput) tInput.value = btn.dataset.quickTime;
+      if (state.meetingModal) state.meetingModal.draft.time = btn.dataset.quickTime;
+    });
+  });
+  document.getElementById("meetingLocationSelect")?.addEventListener("change", (e) => {
+    const isCustom = e.target.value === CUSTOM_LOCATION_VALUE;
+    const wrap = document.getElementById("meetingCustomLocationWrap");
+    const customInput = document.getElementById("meetingCustomLocationInput");
+    if (wrap) wrap.classList.toggle("hidden", !isCustom);
+    if (customInput) {
+      customInput.required = isCustom;
+      if (isCustom) customInput.focus();
+    }
+    if (state.meetingModal) state.meetingModal.draft.locationPreset = e.target.value;
+  });
+
+  const modalFileInput = document.getElementById("meetingModalFileInput");
+  document.getElementById("meetingUploadZoneBtn")?.addEventListener("click", () => {
+    modalFileInput?.click();
+  });
+  modalFileInput?.addEventListener("change", async (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = "";
+    if (!files.length || !state.meetingModal) return;
+    syncMeetingDraftFromForm();
+    let added = 0;
+    for (const file of files) {
+      try {
+        const att = await readFileForMeetingAttachment(file);
+        state.meetingModal.draft.attachments.push(att);
+        added++;
+      } catch (err) {
+        showToast(err?.message || `Không thể tải tệp "${file.name}".`);
+      }
+    }
+    renderApp();
+    if (added > 0) showToast(`Đã đính kèm ${added} tệp!`);
+  });
+  document.querySelectorAll("[data-draft-download-att]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const att = state.meetingModal?.draft?.attachments?.find((a) => a.id === btn.dataset.draftDownloadAtt);
+      if (!att) return;
+      try {
+        await downloadMeetingAttachment(att);
+      } catch (err) {
+        showToast(err?.message || "Không thể tải tệp.");
+      }
+    });
+  });
+  document.querySelectorAll("[data-draft-remove-att]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.meetingModal) return;
+      syncMeetingDraftFromForm();
+      const rmId = btn.dataset.draftRemoveAtt;
+      state.meetingModal.draft.attachments = state.meetingModal.draft.attachments.filter((a) => a.id !== rmId);
+      renderApp();
+    });
+  });
+
+  document.getElementById("meetingForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!state.meetingModal) return;
+    const fd = new FormData(e.target);
+    const date = String(fd.get("date") || "").trim();
+    const time = String(fd.get("time") || "08:00").trim();
+    const locationPreset = String(fd.get("locationPreset") || MEETING_LOCATION_PRESETS[0].value);
+    const customLocation = String(fd.get("customLocation") || "").trim();
+    const location = locationPreset === CUSTOM_LOCATION_VALUE ? customLocation : locationPreset;
+    const content = String(fd.get("content") || "").trim();
+
+    if (!location) {
+      showToast("Vui lòng nhập địa điểm họp!");
+      document.getElementById("meetingCustomLocationInput")?.focus();
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const attachments = (state.meetingModal.draft.attachments || []).map((a) => ({ ...a }));
+
+    if (state.meetingModal.mode === "edit" && state.meetingModal.editingId) {
+      const idx = state.meetings.findIndex((m) => m.id === state.meetingModal.editingId);
+      if (idx !== -1) {
+        const oldAtts = state.meetings[idx].attachments || [];
+        const keptIds = new Set(attachments.map((a) => a.id));
+        for (const oldA of oldAtts) {
+          if (!keptIds.has(oldA.id)) deleteMeetingFileBlob(oldA.id).catch(() => {});
+        }
+        state.meetings[idx] = normalizeMeeting({
+          ...state.meetings[idx],
+          date,
+          time,
+          locationPreset,
+          location,
+          content,
+          attachments,
+          updatedAt: nowIso
+        });
+      }
+      showToast("Đã cập nhật lịch họp!");
+    } else {
+      const newMtg = normalizeMeeting({
+        id: createMeetingId(),
+        date,
+        time,
+        locationPreset,
+        location,
+        content,
+        attachments,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+      state.meetings.push(newMtg);
+      showToast("Đã thêm lịch họp mới!");
+    }
+
+    saveMeetingsLocal(state.meetings);
+    state.meetingModal = null;
+    renderApp();
   });
   document.getElementById("addMemberSameHouseBtn")?.addEventListener("click", () => {
     const sample = state.citizens.find((c) => c.id === state.drawerTargetId);
@@ -2499,7 +3425,11 @@ function bindAppEvents() {
         pass,
         "NhanKhau_Ap1_MaHoa",
         state.user?.name || "",
-        { marksStore: state.marksStore, reportHeader: state.reportHeader }
+        {
+          marksStore: state.marksStore,
+          reportHeader: state.reportHeader,
+          meetings: prepareMeetingsForCloudSync(state.meetings)
+        }
       );
       setStatus("exportEncStatus", `Đã mã hóa và tải về: ${fileName} (${formatNumber(recordCount)} hồ sơ).`);
       showToast(`Đã xuất file mã hóa (${formatNumber(recordCount)} hồ sơ)`);
@@ -2545,6 +3475,11 @@ function bindAppEvents() {
         state.reportHeader = { ...state.reportHeader, ...decrypted.reportHeader };
         saveReportHeader(state.reportHeader);
       }
+      if (Array.isArray(decrypted?.meetings)) {
+        state.meetings = decrypted.meetings.map(normalizeMeeting).filter(Boolean);
+        saveMeetingsLocal(state.meetings);
+        hydrateMeetingsFromLocalDb(state.meetings).catch(() => {});
+      }
       state.dataSourceLabel = `Giải mã: ${file.name} (${formatNumber(list.length)} dòng)`;
       state.selectedIds.clear();
       state.drawerTargetId = null;
@@ -2572,6 +3507,7 @@ function bindAppEvents() {
         citizens: getScopedCitizens(),
         marksStore: state.marksStore,
         reportHeader: state.reportHeader,
+        meetings: prepareMeetingsForCloudSync(state.meetings),
         passphrase: state.sessionVaultPass
       });
       state.cloudVaultMeta = {
@@ -2641,6 +3577,11 @@ function bindAppEvents() {
           state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
           saveReportHeader(state.reportHeader);
         }
+        if (Array.isArray(payload?.meetings)) {
+          state.meetings = payload.meetings.map(normalizeMeeting).filter(Boolean);
+          saveMeetingsLocal(state.meetings);
+          hydrateMeetingsFromLocalDb(state.meetings).catch(() => {});
+        }
         setSessionVaultPass(pass);
         state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
         state.cloudVaultMeta = {
@@ -2662,6 +3603,7 @@ function bindAppEvents() {
           citizens: getScopedCitizens(),
           marksStore: state.marksStore,
           reportHeader: state.reportHeader,
+          meetings: prepareMeetingsForCloudSync(state.meetings),
           passphrase: pass
         });
         setSessionVaultPass(pass);
@@ -2704,6 +3646,7 @@ function bindAppEvents() {
         citizens: getScopedCitizens(),
         marksStore: state.marksStore,
         reportHeader: state.reportHeader,
+        meetings: prepareMeetingsForCloudSync(state.meetings),
         passphrase: pass
       });
       setSessionVaultPass(pass);
@@ -2733,6 +3676,11 @@ function bindAppEvents() {
       if (payload?.reportHeader) {
         state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
         saveReportHeader(state.reportHeader);
+      }
+      if (Array.isArray(payload?.meetings)) {
+        state.meetings = payload.meetings.map(normalizeMeeting).filter(Boolean);
+        saveMeetingsLocal(state.meetings);
+        hydrateMeetingsFromLocalDb(state.meetings).catch(() => {});
       }
       state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
       setSessionVaultPass(pass);
@@ -2793,8 +3741,70 @@ if ("serviceWorker" in navigator) {
   });
 }
 
+// ============================================================================
+// REAL-TIME MEETING COUNTDOWN TICKER & REMINDER NOTIFICATIONS
+// ============================================================================
+const __notifiedMeetingKeys = new Set();
+
+function checkMeetingReminders() {
+  if (!state.meetings?.length) return;
+  const now = new Date();
+  for (const m of state.meetings) {
+    const st = getMeetingStatus(m, now);
+    if (st.state === "past" || !st.startDate) continue;
+    const minsLeft = Math.ceil(st.diffMs / 60000);
+    let bucket = null;
+    if (st.state === "ongoing") bucket = "start";
+    else if (minsLeft > 0 && minsLeft <= 15) bucket = "15m";
+    else if (minsLeft > 15 && minsLeft <= 30) bucket = "30m";
+    if (!bucket) continue;
+    const key = `${m.id}_${bucket}`;
+    if (__notifiedMeetingKeys.has(key)) continue;
+    __notifiedMeetingKeys.add(key);
+
+    const firstLine = (m.content || "Lịch họp công tác").split(/\r?\n/)[0].slice(0, 70);
+    const body = `${st.countdownText} · Tại ${m.location || "chưa rõ"} — ${firstLine}`;
+    if (state.user) showToast(`Nhắc lịch họp: ${body}`);
+
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try {
+        new Notification("Nhắc lịch họp Ấp 1", {
+          body,
+          icon: "./icons/icon-192.png",
+          tag: key
+        });
+      } catch {}
+    }
+  }
+}
+
+function updateMeetingCountdownsDom() {
+  const now = new Date();
+  document.querySelectorAll("[data-meeting-countdown]").forEach((el) => {
+    const id = el.dataset.meetingCountdown;
+    const mtg = state.meetings.find((m) => m.id === id);
+    if (!mtg) return;
+    const st = getMeetingStatus(mtg, now);
+    el.textContent = st.countdownText;
+    const pulse = st.state === "urgent" || st.state === "ongoing" ? " meeting-pulse" : "";
+    el.className = `badge ${st.badgeClass}${pulse}`;
+  });
+}
+
+let __meetingTickerId = null;
+function startMeetingTicker() {
+  if (__meetingTickerId) clearInterval(__meetingTickerId);
+  checkMeetingReminders();
+  __meetingTickerId = setInterval(() => {
+    updateMeetingCountdownsDom();
+    checkMeetingReminders();
+  }, 30000);
+}
+
 async function bootstrapApp() {
   renderApp();
+  hydrateMeetingsFromLocalDb(state.meetings).catch(() => {});
+  startMeetingTicker();
   try {
     const restored = await restorePersistedSession();
     if (restored && restored.user) {
@@ -2824,6 +3834,11 @@ async function bootstrapApp() {
           if (payload?.reportHeader) {
             state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
             saveReportHeader(state.reportHeader);
+          }
+          if (Array.isArray(payload?.meetings)) {
+            state.meetings = payload.meetings.map(normalizeMeeting).filter(Boolean);
+            saveMeetingsLocal(state.meetings);
+            hydrateMeetingsFromLocalDb(state.meetings).catch(() => {});
           }
           state.sessionVaultPass = savedPass;
           state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;

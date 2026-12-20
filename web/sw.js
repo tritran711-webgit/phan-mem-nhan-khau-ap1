@@ -4,7 +4,7 @@
  * - Chỉ lưu đệm (cache) khung giao diện tĩnh (HTML, CSS, JS, Logo) để mở App nhanh.
  * - TUYỆT ĐỐI KHÔNG lưu đệm bất kỳ dữ liệu API / danh sách nhân khẩu / CCCD nào.
  */
-const SHELL_CACHE = "nk-ap1-shell-v8";
+const SHELL_CACHE = "nk-ap1-shell-v9";
 const STATIC_SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -16,6 +16,7 @@ const STATIC_SHELL_ASSETS = [
   "./js/report-engine.js",
   "./js/excel-io.js",
   "./js/phieu-engine.js",
+  "./js/meeting-engine.js",
   "./js/form-print.js",
   "./js/cloud-config.js",
   "./js/cloud-sync.js",

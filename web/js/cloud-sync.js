@@ -349,6 +349,7 @@ export async function pushEncryptedVaultToCloud({
   citizens,
   marksStore,
   reportHeader,
+  meetings,
   passphrase,
   scopeKey = "ALL_AP1"
 }) {
@@ -370,6 +371,9 @@ export async function pushEncryptedVaultToCloud({
     marksStore,
     reportHeader
   };
+  if (Array.isArray(meetings)) {
+    payload.meetings = meetings;
+  }
   const envelope = await encryptData(payload, passphrase);
 
   const res = await fetch(
