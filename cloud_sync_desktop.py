@@ -10,6 +10,7 @@ import datetime
 import json
 import os
 import re
+import time
 import unicodedata
 
 import openpyxl
@@ -19,6 +20,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 import household_form_export as hfe
+from config import load_config, save_config
 from excel_handler import FileLockedError, calculate_tdvh, format_date_display, parse_date_input
 
 DEFAULT_SUPABASE_URL = "https://mybvxrrlwhrogthdsktn.supabase.co"
@@ -27,6 +29,7 @@ ENVELOPE_FORMAT = "NK_AP1_ENCRYPTED_V1"
 PBKDF2_ITERATIONS = 250000
 SALT_BYTES = 16
 IV_BYTES = 12
+TEN_DAYS_SECONDS = 10 * 24 * 60 * 60
 
 
 def _normalize_url(url):
@@ -210,6 +213,90 @@ def sign_in_supabase(email, password, supabase_url=DEFAULT_SUPABASE_URL, anon_ke
             "scope_hamlet": profile.get("scope_hamlet") or None,
         },
     }
+
+
+def refresh_supabase_session(refresh_token, supabase_url=DEFAULT_SUPABASE_URL, anon_key=DEFAULT_SUPABASE_ANON_KEY):
+    """Làm mới access_token từ refresh_token đã lưu (không lưu mật khẩu)."""
+    url = _normalize_url(supabase_url)
+    rt = str(refresh_token or "").strip()
+    if not rt:
+        raise ValueError("Phiên đăng nhập Cloud đã hết hạn, vui lòng đăng nhập lại.")
+
+    resp = requests.post(
+        f"{url}/auth/v1/token?grant_type=refresh_token",
+        headers={"apikey": anon_key, "Content-Type": "application/json"},
+        json={"refresh_token": rt},
+        timeout=20,
+    )
+    data = resp.json() if resp.content else {}
+    if not resp.ok or not data.get("access_token"):
+        raise ValueError("Phiên đăng nhập Cloud đã hết hạn, vui lòng đăng nhập lại.")
+
+    access_token = data["access_token"]
+    auth_user = data.get("user") or {}
+    uid = auth_user.get("id")
+    if not uid:
+        raise ValueError("Không nhận được mã tài khoản khi làm mới phiên Cloud.")
+
+    prof_resp = requests.get(
+        f"{url}/rest/v1/profiles",
+        params={"id": f"eq.{uid}", "select": "*"},
+        headers={"apikey": anon_key, "Authorization": f"Bearer {access_token}"},
+        timeout=15,
+    )
+    profiles = prof_resp.json() if prof_resp.ok and prof_resp.content else []
+    profile = profiles[0] if isinstance(profiles, list) and profiles else None
+    if not profile or profile.get("is_active") is False:
+        raise ValueError("Tài khoản không còn quyền truy cập Cloud.")
+
+    return {
+        "access_token": access_token,
+        "refresh_token": data.get("refresh_token") or rt,
+        "supabase_url": url,
+        "anon_key": anon_key,
+        "user": {
+            "id": uid,
+            "email": auth_user.get("email") or profile.get("email") or "",
+            "name": profile.get("full_name") or auth_user.get("email") or "",
+            "role": profile.get("role") or "ctv",
+            "scope_hamlet": profile.get("scope_hamlet") or None,
+        },
+    }
+
+
+def save_desktop_cloud_session(session, remember_days=10):
+    """Lưu refresh_token & email vào config.json (tuyệt đối KHÔNG lưu mật khẩu hay khóa AES)."""
+    cfg = load_config()
+    if session and session.get("refresh_token"):
+        cfg["last_cloud_email"] = session.get("user", {}).get("email", "")
+        cfg["cloud_refresh_token"] = session["refresh_token"]
+        cfg["cloud_remember_until"] = int(time.time()) + int(remember_days * 24 * 60 * 60)
+    else:
+        cfg.pop("cloud_refresh_token", None)
+        cfg.pop("cloud_remember_until", None)
+    save_config(cfg)
+
+
+def restore_desktop_cloud_session(supabase_url=DEFAULT_SUPABASE_URL, anon_key=DEFAULT_SUPABASE_ANON_KEY):
+    """Khôi phục phiên đăng nhập Cloud 10 ngày khi mở lại phần mềm máy tính."""
+    cfg = load_config()
+    rt = str(cfg.get("cloud_refresh_token") or "").strip()
+    until = int(cfg.get("cloud_remember_until") or 0)
+    if not rt or until <= int(time.time()):
+        return None
+    try:
+        session = refresh_supabase_session(rt, supabase_url=supabase_url, anon_key=anon_key)
+        # Cập nhật refresh_token mới (Supabase xoay vòng refresh_token), giữ nguyên hạn nhớ ban đầu
+        cfg["cloud_refresh_token"] = session["refresh_token"]
+        cfg["last_cloud_email"] = session["user"]["email"]
+        save_config(cfg)
+        return session
+    except ValueError:
+        save_desktop_cloud_session(None)
+        return None
+    except Exception:
+        # Lỗi mạng tạm thời -> không xóa token
+        return None
 
 
 def fetch_cloud_vault_meta(session, scope_key="ALL_AP1"):

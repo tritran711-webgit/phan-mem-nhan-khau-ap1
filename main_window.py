@@ -99,10 +99,12 @@ class MainWindow(tk.Tk):
         self._auto_push_running = False
         self._auto_push_pending = False
         self._last_cloud_extras = {}
+        self._desktop_dirty_cloud = False
 
         self._setup_style()
         self._build_ui()
         self._load_initial_file()
+        self._restore_cloud_session_bg()
 
     def _setup_window_icon(self):
         """Apply circular emblem icon to main window, taskbar, and child Toplevel dialogs."""
@@ -1049,11 +1051,40 @@ class MainWindow(tk.Tk):
         if not getattr(self, "_suppress_auto_cloud_push", False):
             self._trigger_auto_cloud_push()
 
+    def _restore_cloud_session_bg(self):
+        """Silently restore 10-day Supabase Cloud login session in the background (no password stored)."""
+        import threading
+        import cloud_sync_desktop as csd
+
+        def worker():
+            try:
+                session = csd.restore_desktop_cloud_session()
+                if session:
+                    self.after(0, lambda s=session: self._on_cloud_session_restored(s))
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_cloud_session_restored(self, session):
+        self._cloud_session = session
+        self._cloud_email = session["user"].get("email", self._cloud_email)
+        try:
+            if self._desktop_dirty_cloud or not self._cloud_vault_pass:
+                self.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD (Mở khóa)")
+        except Exception:
+            pass
+
     def _trigger_auto_cloud_push(self):
         """Silently push Desktop changes to Cloud when a Cloud session is active in this window."""
         if not getattr(self, "_auto_cloud_push_enabled", True):
             return
         if not getattr(self, "_cloud_session", None) or not getattr(self, "_cloud_vault_pass", ""):
+            self._desktop_dirty_cloud = True
+            try:
+                self.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD (Chưa đẩy)")
+            except Exception:
+                pass
             return
         if not self.manager or not self.manager.excel_path:
             return
@@ -1099,8 +1130,10 @@ class MainWindow(tk.Tk):
         self._auto_push_running = False
         try:
             if ok:
+                self._desktop_dirty_cloud = False
                 self.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD ✔")
             else:
+                self._desktop_dirty_cloud = True
                 self.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD !")
                 print(f"Auto cloud push warning: {err_msg}")
         except Exception:
@@ -2429,9 +2462,7 @@ class CloudSyncDialog(tk.Toplevel):
         session = csd.sign_in_supabase(email, pw)
         self.parent._cloud_session = session
         self.parent._cloud_email = session["user"]["email"]
-        cfg = load_config()
-        cfg["last_cloud_email"] = session["user"]["email"]
-        save_config(cfg)
+        csd.save_desktop_cloud_session(session, remember_days=10)
         return session
 
     def _on_check_cloud(self):
@@ -2511,6 +2542,7 @@ class CloudSyncDialog(tk.Toplevel):
         finally:
             self.parent._suppress_auto_cloud_push = False
         try:
+            self.parent._desktop_dirty_cloud = False
             self.parent.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD ✔")
         except Exception:
             pass
@@ -2560,6 +2592,11 @@ class CloudSyncDialog(tk.Toplevel):
         threading.Thread(target=worker, daemon=True).start()
 
     def _finish_push(self, res, kept_meetings):
+        self.parent._desktop_dirty_cloud = False
+        try:
+            self.parent.btn_cloud_sync.config(text="☁️ ĐỒNG BỘ CLOUD ✔")
+        except Exception:
+            pass
         note = " (đã giữ nguyên Lịch họp trên Cloud)" if kept_meetings else ""
         self._set_busy(
             False,

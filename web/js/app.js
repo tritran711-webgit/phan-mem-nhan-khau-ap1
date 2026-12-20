@@ -633,6 +633,24 @@ function renderCitizensView() {
   const pageItems = filtered.slice(startIdx, endIdx);
   const allFilteredSelected = filtered.length > 0 && filtered.every((c) => state.selectedIds.has(c.id));
 
+  let hiddenDeceasedMatches = 0;
+  if (filtered.length === 0 && state.filters.hideChet && String(state.filters.search || "").trim()) {
+    const qN = normalizeVN(state.filters.search);
+    hiddenDeceasedMatches = scoped.filter((c) => {
+      if (!isChet(c)) return false;
+      const hay = normalizeVN(
+        `${c.hoTen} ${c.quanHe} ${c.cccd} ${c.sdt} ${c.diaChi} ${c.ap} ${c.maHo} ${c.ctvYt} ${c.loaiCuTru} ${c.ghiChuKhac} ${c.ghiChuExtra} ${c.bhyt} ${c.ngayChet || ""} ${c.ghiChuChet || ""}`
+      );
+      return hay.includes(qN);
+    }).length;
+  }
+  const emptyFilteredHtml = hiddenDeceasedMatches > 0
+    ? `<div style="display:flex;flex-direction:column;align-items:center;gap:10px;">
+         <div style="color:var(--rose-700);font-weight:700;">Tìm thấy <strong>${hiddenDeceasedMatches}</strong> người đã mất khớp từ khóa nhưng đang bị ẩn bởi bộ lọc "Ẩn người đã mất".</div>
+         <button type="button" class="btn btn-danger-soft btn-sm" data-show-hidden-deceased>Hiện ${hiddenDeceasedMatches} người đã mất khớp tìm kiếm</button>
+       </div>`
+    : "Không tìm thấy nhân khẩu phù hợp điều kiện lọc.";
+
   return `
     <!-- KPI Cards -->
     <div class="kpi-grid">
@@ -841,6 +859,13 @@ function renderCitizensView() {
                               ${recChet ? `<span class="badge badge-rose">Đã mất</span>` : ""}
                               ${liveMarks.map((m) => `<span class="badge badge-emerald">Ô ${escapeHtml(m)}</span>`).join("")}
                             </div>
+                            ${
+                              recChet && (c.ngayChet || c.ghiChuChet)
+                                ? `<div style="font-size:11.5px;color:var(--rose-700);font-weight:700;margin-top:2px;">
+                                     ${c.ngayChet ? `Ngày chết: ${escapeHtml(c.ngayChet)}` : ""}${c.ngayChet && c.ghiChuChet ? " · " : ""}${c.ghiChuChet ? escapeHtml(c.ghiChuChet) : ""}
+                                   </div>`
+                                : ""
+                            }
                           </td>
                           <td>
                             <span class="badge ${isHead ? "badge-gold" : "badge-slate"}">${escapeHtml(c.quanHe || "—")}</span>
@@ -868,7 +893,7 @@ function renderCitizensView() {
                       `;
                     })
                     .join("")
-                : `<tr><td colspan="9" style="text-align:center;padding:36px;color:var(--slate-500);">Không tìm thấy nhân khẩu phù hợp điều kiện lọc.</td></tr>`
+                : `<tr><td colspan="9" style="text-align:center;padding:36px;color:var(--slate-500);">${emptyFilteredHtml}</td></tr>`
             }
           </tbody>
         </table>
@@ -896,6 +921,13 @@ function renderCitizensView() {
                               ${escapeHtml(c.ngaySinh)}${age !== null ? ` (${age}t)` : ""} · ${escapeHtml(c.gioiTinh || "—")} · CCCD: <span class="mono">${escapeHtml(formatCCCD(c.cccd))}</span>
                             </div>
                             ${
+                              recChet && (c.ngayChet || c.ghiChuChet)
+                                ? `<div style="font-size:11.5px;color:var(--rose-700);font-weight:700;margin-top:3px;">
+                                     ${c.ngayChet ? `Ngày chết: ${escapeHtml(c.ngayChet)}` : ""}${c.ngayChet && c.ghiChuChet ? " · " : ""}${c.ghiChuChet ? escapeHtml(c.ghiChuChet) : ""}
+                                   </div>`
+                                : ""
+                            }
+                            ${
                               liveMarks.length
                                 ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">${liveMarks.map((m) => `<span class="badge badge-emerald">Ô ${escapeHtml(m)}</span>`).join("")}</div>`
                                 : ""
@@ -914,7 +946,7 @@ function renderCitizensView() {
                   `;
                 })
                 .join("")
-            : `<div style="padding:28px;text-align:center;color:var(--slate-500);">Không tìm thấy nhân khẩu phù hợp.</div>`
+            : `<div style="padding:28px;text-align:center;color:var(--slate-500);">${emptyFilteredHtml}</div>`
         }
       </div>
 
@@ -2102,6 +2134,13 @@ function renderHouseholdDrawer() {
                     <div>Cư trú: <strong>${escapeHtml(m.loaiCuTru || "—")}</strong></div>
                     <div>Dân tộc: <strong>${escapeHtml(m.danToc || "—")}</strong></div>
                   </div>
+                  ${
+                    recChet && (m.ngayChet || m.ghiChuChet)
+                      ? `<div style="margin-top:6px;padding:6px 9px;border-radius:8px;background:#FFE4E6;color:#991B1B;font-size:12px;font-weight:700;">
+                           ${m.ngayChet ? `Ngày chết: ${escapeHtml(m.ngayChet)}` : ""}${m.ngayChet && m.ghiChuChet ? " · " : ""}${m.ghiChuChet ? escapeHtml(m.ghiChuChet) : ""}
+                         </div>`
+                      : ""
+                  }
                   ${m.ghiChuKhac ? `<div style="margin-top:6px;font-size:12px;color:var(--slate-600);">Ghi chú: <strong>${escapeHtml(m.ghiChuKhac)}</strong></div>` : ""}
 
                   <!-- Dãy nút đánh dấu Ô 1..8 đúng điều kiện tuổi/giới -->
@@ -2505,7 +2544,11 @@ function renderApp(focusId = null, selStart = null) {
             <span class="badge ${state.excelMeta ? "badge-blue" : "badge-emerald"}">${escapeHtml(state.dataSourceLabel)}</span>
             ${
               state.cloudSession
-                ? `<button type="button" class="btn btn-gold" id="quickCloudSyncBtn">
+                ? `<button type="button" class="btn btn-soft" id="quickCloudPullBtn" title="Tải bản dữ liệu mới nhất từ Cloud">
+                    ${ICONS.download}
+                    <span>Tải Cloud</span>
+                   </button>
+                   <button type="button" class="btn btn-gold" id="quickCloudSyncBtn">
                     ${ICONS.upload}
                     <span>Lưu Cloud</span>
                    </button>`
@@ -2534,7 +2577,8 @@ function renderApp(focusId = null, selStart = null) {
             <div style="display:flex;align-items:center;gap:6px;">
               ${
                 state.cloudSession
-                  ? `<button type="button" class="logout-btn" id="mobileQuickCloudSyncBtn" title="Lưu dữ liệu mã hóa lên Cloud">${ICONS.upload} Cloud</button>`
+                  ? `<button type="button" class="logout-btn" id="mobileQuickCloudPullBtn" title="Tải dữ liệu mới nhất từ Cloud">${ICONS.download} Tải</button>
+                     <button type="button" class="logout-btn" id="mobileQuickCloudSyncBtn" title="Lưu dữ liệu mã hóa lên Cloud">${ICONS.upload} Cloud</button>`
                   : ""
               }
               <button type="button" class="logout-btn" id="mobileLogoutBtn">${ICONS.lock} Khóa</button>
@@ -2800,6 +2844,14 @@ function bindAppEvents() {
     };
     state.page = 1;
     renderApp();
+  });
+
+  document.querySelectorAll("[data-show-hidden-deceased]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.filters.hideChet = false;
+      state.page = 1;
+      renderApp();
+    });
   });
 
   // Row selection
@@ -3740,6 +3792,20 @@ function bindAppEvents() {
       return;
     }
     try {
+      // Chống ghi đè ngược nếu máy tính vừa đẩy bản mới hơn lên Cloud
+      if (state.cloudSyncState !== "dirty" && state.cloudSyncState !== "error") {
+        const remoteMeta = await checkCloudVaultMeta(state.cloudSession);
+        const localUpd = state.cloudVaultMeta?.updatedAt || "";
+        if (remoteMeta?.exists && remoteMeta.updatedAt && localUpd && remoteMeta.updatedAt !== localUpd) {
+          const pullNow = confirm(
+            `Phát hiện dữ liệu MỚI HƠN trên Cloud (${new Date(remoteMeta.updatedAt).toLocaleString("vi-VN")}${remoteMeta.updatedByName ? ` — ${remoteMeta.updatedByName}` : ""}).\n\nBấm OK để TẢI MỚI về điện thoại trước (tránh ghi đè mất dữ liệu máy tính). Bấm Hủy để vẫn đẩy bản trên điện thoại lên.`
+          );
+          if (pullNow) {
+            await checkAndAutoPullNewerCloudVault(false);
+            return;
+          }
+        }
+      }
       showToast("Đang mã hóa AES-256-GCM và lưu lên Cloud...");
       const res = await pushEncryptedVaultToCloud({
         session: state.cloudSession,
@@ -3749,7 +3815,7 @@ function bindAppEvents() {
         meetings: prepareMeetingsForCloudSync(state.meetings),
         passphrase: state.sessionVaultPass
       });
-        state.cloudVaultMeta = {
+      state.cloudVaultMeta = {
         exists: true,
         scopeKey: res.scopeKey,
         recordCount: res.recordCount,
@@ -3771,6 +3837,11 @@ function bindAppEvents() {
     }
   };
 
+  const handleQuickCloudPull = async () => {
+    if (!state.cloudSession) return;
+    await checkAndAutoPullNewerCloudVault(false);
+  };
+
   document.getElementById("emptyStatePullCloudBtn")?.addEventListener("click", async () => {
     if (!state.cloudSession) return;
     const meta = await checkCloudVaultMeta(state.cloudSession);
@@ -3783,6 +3854,8 @@ function bindAppEvents() {
     }
   });
 
+  document.getElementById("quickCloudPullBtn")?.addEventListener("click", handleQuickCloudPull);
+  document.getElementById("mobileQuickCloudPullBtn")?.addEventListener("click", handleQuickCloudPull);
   document.getElementById("quickCloudSyncBtn")?.addEventListener("click", handleQuickCloudSync);
   document.getElementById("mobileQuickCloudSyncBtn")?.addEventListener("click", handleQuickCloudSync);
 
@@ -4051,6 +4124,96 @@ function updateMeetingCountdownsDom() {
   });
 }
 
+let __lastCloudCheckAt = 0;
+let __autoPullRunning = false;
+
+async function checkAndAutoPullNewerCloudVault(silent = true) {
+  if (!state.cloudSession || !state.user || __autoPullRunning) return false;
+  if (state.cloudSyncState === "syncing") return false;
+  const nowMs = Date.now();
+  if (silent && nowMs - __lastCloudCheckAt < 20000) return false;
+  __lastCloudCheckAt = nowMs;
+  __autoPullRunning = true;
+  try {
+    const meta = await checkCloudVaultMeta(state.cloudSession);
+    if (!meta?.exists) {
+      if (!silent) showToast("Chưa có bản dữ liệu nào trên Cloud.");
+      return false;
+    }
+    const localUpd = state.cloudVaultMeta?.updatedAt || "";
+    const hasNewer = !localUpd || (meta.updatedAt && meta.updatedAt !== localUpd);
+    if (silent && !hasNewer) return false;
+
+    const pass = getSessionVaultPass();
+    if (!pass) {
+      state.cloudVaultMeta = meta;
+      if (!silent) {
+        state.cloudUnlockModal = { mode: "unlock", meta, error: "", busy: false };
+        renderApp("modalVaultPassInput");
+      }
+      return false;
+    }
+
+    if (!silent) showToast("Đang tải bản dữ liệu mới nhất từ Cloud...");
+    const { payload, scopeKey, updatedAt, updatedByName } = await pullEncryptedVaultFromCloud({
+      session: state.cloudSession,
+      passphrase: pass
+    });
+    const list = Array.isArray(payload?.citizens) ? payload.citizens : [];
+    state.citizens = list.map((c, idx) => ({
+      ...c,
+      id: c.id ?? idx + 1,
+      marks: Array.isArray(c.marks) ? [...c.marks] : []
+    }));
+    if (payload?.marksStore) state.marksStore = normalizeMarksStore(payload.marksStore);
+    syncDeceasedFlagsFromMarksStore();
+    if (payload?.reportHeader) {
+      state.reportHeader = { ...state.reportHeader, ...payload.reportHeader };
+      saveReportHeader(state.reportHeader);
+    }
+    if (Array.isArray(payload?.meetings)) {
+      state.meetings = payload.meetings.map(normalizeMeeting).filter(Boolean);
+      saveMeetingsLocal(state.meetings);
+      hydrateMeetingsFromLocalDb(state.meetings).catch(() => {});
+    }
+    state.cloudVaultMeta = {
+      exists: true,
+      scopeKey,
+      recordCount: list.length,
+      updatedAt,
+      updatedByName
+    };
+    state.cloudSyncState = "synced";
+    state.cloudSyncMessage = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+    state.dataSourceLabel = `Cloud (${scopeKey}): ${formatNumber(list.length)} dòng`;
+    if (state.activeTab === "citizens" || !silent) {
+      renderApp();
+    }
+    showToast(
+      silent
+        ? "☁️ Đã tự động cập nhật dữ liệu mới nhất từ Cloud!"
+        : `✔ Đã tải ${formatNumber(list.length)} hồ sơ mới nhất từ Cloud!`
+    );
+    return true;
+  } catch (err) {
+    if (!silent) {
+      showToast(err?.message || "Không thể tải dữ liệu mới từ Cloud.");
+    }
+    return false;
+  } finally {
+    __autoPullRunning = false;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    checkAndAutoPullNewerCloudVault(true);
+  }
+});
+window.addEventListener("focus", () => {
+  checkAndAutoPullNewerCloudVault(true);
+});
+
 let __meetingTickerId = null;
 function startMeetingTicker() {
   if (__meetingTickerId) clearInterval(__meetingTickerId);
@@ -4058,6 +4221,7 @@ function startMeetingTicker() {
   __meetingTickerId = setInterval(() => {
     updateMeetingCountdownsDom();
     checkMeetingReminders();
+    checkAndAutoPullNewerCloudVault(true);
   }, 30000);
 }
 
